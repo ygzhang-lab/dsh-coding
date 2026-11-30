@@ -2,9 +2,9 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
-## 0.1.1（待发布）
+## 0.1.1（2026-12-01）
 
-对应标签 `v0.1.1`；`package.json` 版本为 `0.1.1`。本版在 rc4 的基础上新增「Token 消耗优化」三项（上下文预算、契约注入节奏、按阶段分配推理等级），并包含下方原有的 `/coding init` 与交接文档改动。
+对应标签 `v0.1.1`（已推送到 GitHub）；`package.json` 版本为 `0.1.1`，npm 包由维护者手动发布。本版在 rc4 的基础上新增「Token 消耗优化」三项（上下文预算、契约注入节奏、按阶段分配推理等级）、工具表两档收敛与阶段契约的工程准则，并包含下方原有的 `/coding init` 与交接文档改动。
 
 ### 新增
 
@@ -15,6 +15,8 @@
 - worker 派发带 `agentOptions.reasoningEffort`：implement worker 固定 low，planner / verify worker 跟随主代理当前等级；effort id 按 worker 自己的路由经 `effortForRoute`（复用 `resolveModelInfo` 缓存）解析，目录不提供时省略该字段。
 - 交接记录的所有写入统一走 `state.ts` 的 `applyHandoff`，并自增 `handoffRevision`；同一毫秒内的两次写入也不会被契约签名当成「没变化」。
 - 交付契约新增一条：交付后提示为下一个任务开新会话，并提到 `/coding memory`（卡片上也有按钮）可一键生成交接文档，新会话按它接手。
+- 阶段契约补入四组工程准则：requirements 记录结论依赖的假设、需求有多种解读时先列出解读与代价再问、更简单的方案先指出、发现代码与需求矛盾先暂停，并把结论写进 `decisions` / `open` / `findings`；plan 不做一次性抽象与未来预留，把目标转成任务 `acceptance`（缺陷=复现用例、新校验=异常输入、重构=既有测试）；implement 把目标、边界与编辑纪律写进 brief（只改任务相关行、不顺手重构或重排、匹配现有风格、只删本次引入的失效导入、原有死代码只报告不删除）；verify 按计划声明的 acceptance 逐条核（同一命令红转绿、既有套件全绿、异常输入按预期失败），没触达改动的绿灯不算证据；deliver 对着记录汇报并要求逐条交代哪条验收有证据。`MODE_CONTRACT.codex` 同时写明「每个阶段向下一个阶段交一份写下来的产物，不在 handoff 或任务单里的结论对后续阶段不存在」。
+- worker 提示词随契约同步：`implementPrompt` 增加「匹配现有风格、只删本次改动留下的失效导入、原有死代码只报告不删除」与「实现能满足验收的最小改动」；`plannerPrompt` 增加「优先最小拆分，且每个任务的 `acceptance` 必须能被真正执行或阅读」。
 - `/coding init [-update] [-modules]`：用本会话当前模型生成或增量更新项目级与模块级 `AGENTS.md`；`-modules` 逐个模块处理模块级文档，`-update` 只改受影响章节。模型输入包含现有文档正文（更新时）、项目事实与确定性草稿、源码与 README/docs 的有界摘录、变更文件列表（更新时）以及模块路径与模块内文件（模块级），总字符与单文件摘录都有上限。
 - 空项目（没有任何源码文件）只回一行提示：不扫描模块、不读写文档、不调用模型。
 - 模型输出只取 `##` 章节（项目级不写「模块索引」，该表由插件回写），章节与顺序由模型按项目内容决定；更新时未受影响章节逐字保留，结果截断到 150 行；模型读不到或调用失败时返回 error 回执且不写文件。
@@ -45,6 +47,7 @@
 - 写出的 `AGENTS.md` 不再残留 `<!-- TODO: 待补充 -->` 等占位符：写出前按行清洗（`scrubPlaceholders`），清空后的章节整节移除（`isEmptyDocBody` / `pruneEmptySections`）；回执也不再统计「待补充」数量，只在有写盘时补一行 `共写入 N 篇文档。`。
 - 压缩可能把历史里的阶段契约一起吃掉：收到 `compaction/summary` 事件时把 `contractAge` 置满，强制下一步整段重发，而不是等 20 步兜底。
 - 交付阶段拿不到已改文件清单：`handoffDigestForStep` 只去掉任务单、保留 `changes`，压缩后交付仍能按文件汇报。
+- 交接摘要被交付记录挤占：`goal` 与 `delivered` 各可长到 `HANDOFF_TEXT_LIMIT`（600 字符），而步骤摘要上限 `HANDOFF_DIGEST_LIMIT` 是 1200——两者曾排在最前，写满后 `constraints` / `done` / `decisions` / `findings` / `changes` 会被整段截掉。现在 `delivered` 与 `follow-ups` 排在 `constraints` / `done` / `decisions` / `findings` / `open` 之后，预算不足时先丢历史记录，保证每一步仍能看到当前任务的约束与验收标准。
 
 ### 配置
 
@@ -54,6 +57,7 @@
 
 - 测试总数 321，全部通过（`pnpm test`，先执行 `pnpm build`）。
 - 新增断言：契约注入节奏（首次整段 / 同阶段提醒 / 阶段与模式变化 / 交接 revision / 拒绝 / 每 `CONTRACT_REFRESH_STEPS` 步 / `compaction/summary` 后强制整段）、`stageReminder` 不含阶段规则且 `auto` 带待决提示、`handoffDigestForStep` 去掉 tasks 保留 changes、阶段策略（requirements/plan/verify 跟随基础等级、implement low、deliver 正常 low / 阻断 high、chat-box 选择在 implement 被丢弃、同轮不继承更高等级、summary 标注 base）、worker 派发 `reasoningEffort`（implement low / planner 跟随主代理 / 目录无 effort 时省略）、implement 与 deliver 拒绝 `coding_reasoning` 覆盖。
+- 新增断言（本版补齐）：`stageToolTable` 只有 implement 一档裁剪、其余阶段返回 `undefined`；`verify` / `deliver` 进入后工具仍可见但对 `apply_patch` / `run_verification` 的 `preExecute` 返回 `deny`；交付契约含 `new session` 与 `/coding memory`；`goal` 与 `delivered` 都写满 600 字符时步骤摘要仍带 `constraints`。
 
 ## 0.1.1-rc3（已发布）
 
