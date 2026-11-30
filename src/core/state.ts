@@ -12,7 +12,7 @@
  */
 import type { CodingConfig } from '../config/config.js'
 import type { CodingFailure } from './failures.js'
-import { hasDefinitionOfDone, hasGoal, type CodingHandoff } from './handoff.js'
+import { hasDefinitionOfDone, hasGoal, mergeHandoff, type CodingHandoff, type HandoffPatch } from './handoff.js'
 import {
   IMPLEMENT_TABLE,
   STAGES_BY_MODE,
@@ -85,6 +85,21 @@ export interface CodingState {
    * none of its own messages in the Inbox.
    */
   lastRefusal?: string
+  /**
+   * 最近一次「整段注入」阶段契约时的状态签名（mode:stage:handoffRevision）。
+   * 非持久化字段：不写进 checkpoint，恢复后从 `undefined` 开始，下一步必然整段注入。
+   */
+  contractSignature?: string
+  /**
+   * 距离那次整段注入已经过了多少步；达到 `CONTRACT_REFRESH_STEPS` 就兜底重发一次，
+   * 避免压缩把历史里的契约吃掉后模型只剩状态提醒。非持久化字段。
+   */
+  contractAge: number
+  /**
+   * 交接记录的写入次数，只在 {@link applyHandoff} 里自增。每一步的契约签名读它，
+   * 所以同一毫秒内的两次写入也不会被当成「没变化」。非持久化字段。
+   */
+  handoffRevision: number
   readonly transitions: StageTransition[]
   /**
    * 已尝试过投影恢复（已应用，或确认本会话没有可恢复的状态）。非持久化字段：
@@ -128,8 +143,30 @@ export function createState(sessionId: string, mode: CodingMode): CodingState {
     verificationAttempts: 0,
     sameFailureCount: 0,
     deliveryBlocked: false,
+    contractAge: 0,
+    handoffRevision: 0,
     transitions: [],
   }
+}
+
+/**
+ * Merge a handoff patch into the live state and bump the revision the step
+ * context watches.
+ *
+ * Every writer goes through here: the `coding_handoff` tool, the worker
+ * write-backs, and the verify findings. Bumping a counter (rather than reading
+ * `handoff.updatedAt`) keeps the next step's signature honest even when two
+ * writes land inside the same millisecond.
+ * @param state - live state to update.
+ * @param patch - sections this writer contributes.
+ * @param at - timestamp to stamp, defaults to now.
+ * @returns the merged record, as stored on the state.
+ */
+export function applyHandoff(state: CodingState, patch: HandoffPatch, at?: number): CodingHandoff {
+  const merged = mergeHandoff(state.handoff, patch, at)
+  state.handoff = merged
+  state.handoffRevision += 1
+  return merged
 }
 
 /** The durable projection slice a resume reads; structural so the client view can be passed directly. */
@@ -612,28 +649,23 @@ export function checkTool(state: CodingState, toolName: string): ToolVerdict {
 
 /**
  * 某阶段对 lead 工具表的 allow-list。
- * requirements/plan 不裁剪（undefined=全表）；implement 用显式 IMPLEMENT_TABLE；
- * verify/deliver 由已知工具名 × 阶段准入类动态生成，绝不依赖“恢复全表”。
- * 类未知的第三方工具保留，避免误伤扩展；`delegate_implement` / `delegate_plan`
- * 属 delegate 类，而 verify/deliver 的准入类里没有 delegate，因此它们自然被排除，
- * 不需要（也不该）再加永不命中的按名字过滤。
+ * 只有 implement 一档裁剪（显式 IMPLEMENT_TABLE），其余阶段一律返回 undefined
+ * 表示不安装限制。原因：请求的 tools 数组排在 messages 之前，任何集合变化都会
+ * 让整段对话的前缀缓存失效；阶段限制带来的收益抵不上每个阶段边界的整段缓存重写。
+ * requirements / plan / verify / deliver 都没有表限制，边界交给 `checkTool` /
+ * `checkAdvance` 保证（门禁语义不变，deliver 仍然拒绝 exec 类工具）。
  * @param stage - 当前阶段。
- * @param known - 本 agent scope 实际注册的工具名。
+ * @param known - 本 agent scope 实际注册的工具名；保留参数以兼容调用方，当前不再参与推导。
  * @returns 要应用的 allow-list；undefined 表示保持整表。
  */
 export function stageToolTable(stage: CodingStage, known: readonly string[]): readonly string[] | undefined {
   if (stage === 'implement') return IMPLEMENT_TABLE
-  if (stage !== 'verify' && stage !== 'deliver') return undefined
-  return known.filter((name) => {
-    const kind = toolClass(name)
-    if (kind === undefined) return true
-    return stageAdmits(stage, kind)
-  })
+  return undefined
 }
 
 /**
- * @deprecated 由 {@link stageToolTable} 取代：verify/deliver 不再表示“恢复全表”。
- * 保留这个兼容导出只为旧调用方与现有测试。
+ * @deprecated 由 {@link stageToolTable} 取代，行为与它一致：只有 implement 返回
+ * 显式表，其余阶段 undefined 表示不安装限制。保留这个兼容导出只为旧调用方与现有测试。
  * @param stage - 当前阶段。
  * @returns implement 阶段的显式表，其它阶段 undefined。
  */

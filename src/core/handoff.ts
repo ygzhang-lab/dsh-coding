@@ -209,19 +209,52 @@ export function asHandoff(value: unknown): CodingHandoff | undefined {
  * @returns the digest, or '' when the record is empty.
  */
 export function handoffDigest(handoff: CodingHandoff | undefined, limit: number = HANDOFF_DIGEST_LIMIT): string {
+  return renderDigest(handoff, limit, true)
+}
+
+/**
+ * Render the digest injected with a step's stage context.
+ *
+ * The task list is omitted: `todo_write` and `delegate_plan` already returned
+ * it earlier in the same session, and the status line carries its progress, so
+ * copying it into the step context would pay for the same text twice. The
+ * changed files stay: the deliver stage has to name the files it touched, and
+ * after a compaction the earlier tool results are exactly what is no longer
+ * there. The goal, the definition of done, the decisions and the findings stay
+ * for the same reason.
+ * 交付记录排在 `constraints` / `done` / `decisions` / `findings` / `open` 之后：
+ * 预算不足时先丢历史记录，保证每一步仍能看到当前任务的约束与验收标准。
+ * @param handoff - record to render, or undefined.
+ * @param limit - maximum length, whole lines preferred.
+ * @returns the digest, or '' when the record carries nothing but the task list.
+ */
+export function handoffDigestForStep(handoff: CodingHandoff | undefined, limit: number = HANDOFF_DIGEST_LIMIT): string {
+  return renderDigest(handoff, limit, false)
+}
+
+/**
+ * Render the digest with or without the task list a tool result already carried.
+ * @param handoff - record to render, or undefined.
+ * @param limit - maximum length, whole lines preferred.
+ * @param withTasks - include the structured task list.
+ * @returns the digest, or '' when nothing applies.
+ */
+function renderDigest(handoff: CodingHandoff | undefined, limit: number, withTasks: boolean): string {
   if (handoff === undefined) return ''
   const lines: string[] = []
   const goal = boundedText(handoff.goal, HANDOFF_TEXT_LIMIT)
   if (goal !== '') lines.push(`goal: ${goal}`)
-  const delivered = boundedText(handoff.delivered, HANDOFF_TEXT_LIMIT)
-  if (delivered !== '') lines.push(`delivered: ${delivered}`)
   pushItems(lines, 'constraints', handoff.constraints)
   pushItems(lines, 'done', handoff.acceptance)
   pushItems(lines, 'decisions', handoff.decisions)
   pushItems(lines, 'findings', handoff.findings)
   pushItems(lines, 'open', handoff.open)
+  // 交付记录排在约束与验收之后：预算不足时先丢历史记录，而不是当前任务的
+  // 约束、验收标准与已改文件——后者才是这一步要照着干的东西。
+  const delivered = boundedText(handoff.delivered, HANDOFF_TEXT_LIMIT)
+  if (delivered !== '') lines.push(`delivered: ${delivered}`)
   pushItems(lines, 'follow-ups', handoff.followUps)
-  const tasks = cleanTasks(handoff.tasks)
+  const tasks = withTasks ? cleanTasks(handoff.tasks) : []
   if (tasks.length > 0) {
     lines.push('tasks:')
     tasks.forEach((task, index) => {
