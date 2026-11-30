@@ -13,13 +13,21 @@
  *    multi-file scope, module-level review/refactor, a long plan, and the rare
  *    project-level requests.
  *
+ * Those sources decide the *base* level of a turn. The stage then maps it (see
+ * {@link stageReasoning}): requirements, plan, and verify follow the base, while
+ * implement runs at low and deliver runs at low (high for a blocked or failed
+ * delivery). Nothing escalates inside a turn and nothing carries over between
+ * turns: every turn is classified again, so the level always starts from the
+ * base and is then mapped by the stage it is actually in.
+ *
  * The classifier spends no extra model request and exposes no transcript.
  *
  * @module dsh-coding/reasoning/reasoning
  */
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { CodingConfig } from '../config/config.js'
-import { higher, levelForEffort, type ReasoningLevel } from './reasoning-levels.js'
+import type { CodingStage } from '../core/stages.js'
+import { levelForEffort, type ReasoningLevel } from './reasoning-levels.js'
 import { REASONING_PROJECTION_KEY } from '../projections/reasoning-projection.js'
 
 // Re-exported so callers keep importing the level vocabulary from this module.
@@ -47,6 +55,10 @@ export interface ReasoningHooks {
   turnOf(agent: any): number
   /** Latest durable task list for one lead agent. */
   planOf(agent: any): readonly { status: string }[]
+  /** Stage in force; absent means the caller applies no stage policy. */
+  stageOf?(agent: any): CodingStage | undefined
+  /** Whether this run is delivering blocked or failed work. */
+  blockedOf?(agent: any): boolean
 }
 
 function textOf(content: unknown): string {
@@ -245,6 +257,42 @@ export function mapEffort(desired: ReasoningLevel, supported: readonly string[])
     if (available.has(id)) return id
   }
   return undefined
+}
+
+/**
+ * Map the base level of a turn onto the stage actually in force.
+ *
+ * Tuned for DeepSeek-style routes, where reasoning tokens are the expensive and
+ * slow part of a step:
+ *
+ * - `requirements` / `plan` / `verify` follow the base level. Analysing the
+ *   repository, splitting the work, and diagnosing a failing check are where
+ *   reasoning is worth its tokens.
+ * - `implement` runs at low: the lead only writes a brief and delegates the
+ *   edit, so a higher level buys nothing.
+ * - `deliver` runs at low for a normal report and at high when the run is
+ *   blocked or its last check failed, because that report has to name the
+ *   failure precisely. The whole table is capped at high — a stage policy
+ *   never spends max.
+ *
+ * An absent stage (a caller that does not know it) keeps the base level.
+ * @param stage - stage in force, or undefined.
+ * @param base - level the configured/automatic/session sources resolved to.
+ * @param blocked - whether the delivery reports blocked or failed work.
+ * @returns the level to run and, when the stage decided it, why.
+ */
+export function stageReasoning(
+  stage: CodingStage | undefined,
+  base: ReasoningLevel,
+  blocked: boolean,
+): { readonly level: ReasoningLevel; readonly reason?: string } {
+  if (stage === 'implement') return { level: 'low', reason: 'the implement stage runs at low' }
+  if (stage === 'deliver') {
+    return blocked
+      ? { level: 'high', reason: 'a blocked delivery runs at high' }
+      : { level: 'low', reason: 'the delivery report runs at low' }
+  }
+  return { level: base }
 }
 
 interface AgentState {
@@ -495,8 +543,6 @@ export class ReasoningController {
     let level = classified.level
     let effort: string | undefined
     if (mode === 'auto') {
-      const previous = this.states.get(agent)
-      if (previous !== undefined && previous.turn === turn) level = higher(previous.level, level)
       // The durable projection is the authority: a chat-box pick may have
       // landed since the last pre-step, and the inbox hook reads this before
       // `syncProjection` runs for the incoming turn.
@@ -511,6 +557,20 @@ export class ReasoningController {
         level = override
         classified.reason = `session override (${override})`
       }
+    }
+
+    // The stage policy wins over every source above: implement and deliver are
+    // decided by the plugin. It also drops the chat-box effort id, because the
+    // policy level maps to its own effort on the route.
+    const policy = stageReasoning(
+      this.hooks.stageOf?.(agent),
+      level,
+      this.hooks.blockedOf?.(agent) === true,
+    )
+    if (policy.reason !== undefined) {
+      if (policy.level !== level) effort = undefined
+      level = policy.level
+      classified.reason = policy.reason
     }
 
     const choice: ReasoningChoice = {
@@ -605,12 +665,57 @@ export class ReasoningController {
     }
   }
 
+  /** Effective level of the latest decision, or undefined before the first step. */
+  levelOf(agent: any): ReasoningLevel | undefined {
+    return this.states.get(agent)?.choice.level
+  }
+
+  /**
+   * Provider effort id for one worker route at `level`, or undefined when the
+   * catalog cannot say what the route accepts. The dispatch omits the field
+   * then, because an effort the provider rejects aborts the worker before it
+   * starts.
+   * @param agent - lead agent, for the service scope and the cache key.
+   * @param provider - worker provider.
+   * @param model - worker model.
+   * @param level - level the dispatch wants.
+   * @param signal - cancellation of the lookup.
+   * @returns the provider effort id, or undefined.
+   */
+  async effortForRoute(
+    agent: any,
+    provider: string,
+    model: string,
+    level: ReasoningLevel,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    const supported = await this.effortsFor(agent, provider, model, signal)
+    return supported === null ? undefined : mapEffort(level, supported)
+  }
+
   /**
    * Where the level comes from, for `coding_reasoning`. The settings pin wins
    * over an in-session override because it already suppresses the classifier.
    * Without an agent the answer falls back to the settings alone.
    */
   summary(agent?: any): ReasoningSummary {
+    const base = this.baseSummary(agent)
+    if (agent === undefined) return base
+    const policy = stageReasoning(
+      this.hooks.stageOf?.(agent),
+      base.level ?? 'low',
+      this.hooks.blockedOf?.(agent) === true,
+    )
+    if (policy.reason === undefined) return base
+    // The stage decided the level, so report it as the plugin's automatic
+    // choice; the base is named when it differed, so a settings pin that the
+    // stage overrode is not silently hidden.
+    const note = base.level === undefined || base.level === policy.level ? '' : ` (base ${base.level})`
+    return { source: 'auto', level: policy.level, reason: `${policy.reason}${note}` }
+  }
+
+  /** Where the level would come from before the stage policy maps it. */
+  private baseSummary(agent?: any): ReasoningSummary {
     const mode = this.mode(this.options().reasoning)
     if (mode !== 'auto') {
       return { source: 'manual', level: mode, reason: 'pinned by Coding settings' }
