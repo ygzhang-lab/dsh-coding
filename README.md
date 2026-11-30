@@ -22,7 +22,7 @@ DSH Coding 是 DSH 的工程化任务编程智能体插件，Codex 五段式契�
 
 - 工程化流程：一次任务拆成 requirements → plan → implement → verify → deliver 五步，每步能不能往下走由插件判，不靠模型自觉说「做完了」。
 - 交付质量：进入实现要有任务单，进入验证要有落盘编辑，交付要有跑过的验证命令；看起来做完但没跑检查，会被门禁拦下。
-- Token 成本：主代理只做需求分析与拆单；编辑与核查在隔离子会话里进行；工具表按阶段裁剪，交接记录有界，不把整段对话塞给 worker。
+- Token 成本：主代理只做需求分析与拆单；编辑与核查在隔离子会话里进行；工具表只在实现阶段收窄（请求的 tools 数组排在 messages 之前，多改一次集合就整段废掉前缀缓存），交接记录有界，不把整段对话塞给 worker；阶段契约只在状态变化时整段注入，历史增长有上限。
 - 过程可回溯：每轮一张会话控制卡片、每次工具调用一枚阶段胶囊，都从持久投影回放；刷新、重开、翻页看到的都是当时的真实状态。
 
 ## 特性
@@ -31,11 +31,13 @@ DSH Coding 是 DSH 的工程化任务编程智能体插件，Codex 五段式契�
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 阶段门禁由插件判定 | 模型只能请求推进，`checkAdvance` 按事实放行：只读观察、任务单、落盘编辑、最近验证通过。                                                                  |
 | 双层门禁           | `tools/pre-execute` waterfall 友好拒绝 + `ctx.tools.guard` 单调边界，共用 `checkTool`；用 `deny` 不用 `ask`。                                            |
-| 工具按阶段裁剪     | implement 只剩 `delegate_implement`、`coding_handoff`、`todo_write`、`bash` / `pwsh` 与控制类工具；deliver 连命令也不给。                                |
+| 工具阶段收窄       | implement 只剩 `delegate_implement`、`coding_handoff`、`todo_write`、`bash` / `pwsh` 与控制类工具；verify / deliver 不再收窄工具表，写类与命令可见但被门禁拒绝。 |
 | 子代理隔离         | planner / implement / verify 各有独立上下文、工具白名单与路由，不继承主代理限制。                                                                        |
 | 模型分工           | 三个 worker 字段默认 `auto` 跟随主代理当前模型，也可分别填 `provider/model`，例如 Pro 勘探 + Flash 干活。                                                |
+| 推理分级           | 需求 / 规划 / 验证按配置、自动分类或会话选择；implement 固定 low、deliver 正常 low（BLOCKED/失败 high，最高 high）；每轮重新计算，worker 派发同带 `reasoningEffort`。 |
 | planner 门禁       | `requirePlanner` 默认 `complex`，任务单严格大于三条时 codex 必须先派发 `delegate_plan`；失败也算一次尝试；planner 为 `auto` 时跳过。                     |
 | 有界交接           | goal / constraints / acceptance / decisions / findings / open / tasks / changes / delivered / followUps 随 checkpoint 持久化，注入 worker 时按角色裁剪。 |
+| 上下文预算         | 历史按步累积并重发，所以阶段契约只在 mode / stage / 交接记录变化时整段注入（其余步一行状态提醒，每 20 步兜底重发），并默认开启自动压缩（路由窗口约三分之二触发；阈值越高压缩次数越少、历史重写越少，代价是单次 prompt 更大）；阶段与验证状态在 checkpoint / 投影里，压缩不影响门禁。 |
 | 语义化验证         | `run_verification` 从 manifest 探测命令与包管理器（pnpm / npm / yarn / bun），命令级超时 `verificationTimeoutMs`。                                       |
 | 防死循环           | 失败按签名计入 `maxVerifyAttempts` / `maxSameFailure`，预算耗尽后 `coding_stage(deliver)` 只放行一次 BLOCKED 交付，验证通过才自动清零。                  |
 | 状态可见           | 会话控制卡片 + 阶段胶囊，只读，控制动作走 `/coding` 命令。                                                                                               |
@@ -45,19 +47,35 @@ DSH Coding 是 DSH 的工程化任务编程智能体插件，Codex 五段式契�
 
 五个阶段（requirements → plan → implement → verify → deliver）能不能往下走，由插件按事实判定：是否完成只读观察、是否有任务单、是否有落盘编辑、最近一次验证是否通过。模型只能提出推进请求，放不放行不参考它的说法。
 
-实现阶段主代理的工具表被裁剪，编辑工具直接移除，改文件只能走 `delegate_implement`；交付阶段连命令也不给，只做只读汇报。planner / implement / verify 三个 worker 各有独立上下文与工具白名单，默认跟随主代理当前模型，也可以各填 `provider/model`。
+实现阶段主代理的工具表被裁剪，编辑工具直接移除，改文件只能走 `delegate_implement`；交付阶段工具表不再收窄，命令看得见但门禁拒绝执行，只做只读汇报。正常交付后建议为下一个任务开新会话，可用 `/coding memory`（卡片上也有按钮）一键生成交接文档，新会话按它接手。planner / implement / verify 三个 worker 各有独立上下文与工具白名单，默认跟随主代理当前模型，也可以各填 `provider/model`。
 
 阶段之间的结论写进 `coding_handoff`，交接记录与验证结果随整值 checkpoint 持久化，重启与翻页都能读回。会话控制卡片与阶段胶囊从持久投影回放，刷新、重开、历史翻页看到的都是当时的真实状态。
 
-### 阶段工具与可见范围
+### 按阶段分配推理等级（针对 DeepSeek 模型优化）
+
+DeepSeek 路由把推理 token 计入输出、按步产生延迟，而 Coding 的阶段职责差别很大：有的阶段要读仓库、拆任务，有的阶段只是转交一个编辑或写一段汇报。所以插件把推理等级分两层决定，默认就按「该想的步骤想、不该想的步骤省」运行：
+
+| 阶段 | 推理等级 | 依据 |
+| --- | --- | --- |
+| 需求分析 requirements | 按插件配置 | `reasoning: auto` 时由确定性分类器按请求动态定级；配置为 `low`/`high`/`max` 时按配置约定；聊天框选了 effort 则按用户约定。 |
+| 规划 plan | 按插件配置 | 同上，任务拆分沿用需求阶段定下的等级。 |
+| 验证 verify | 按插件配置 | 与规划同级：读失败输出、判断证据是否成立同样需要推理。 |
+| 实现 implement | 固定 low | 主代理只写 brief 并派发编辑，等级再高也不产生额外价值。 |
+| 交付 deliver | 正常 low；BLOCKED 或上次验证失败 high | 正常交付只是汇报；阻塞交付要准确说明失败检查与错误。最高 high，不会用 max。 |
+
+等级**每轮重新计算**，轮内不累加、也不继承上一轮；worker 派发同样带 `agentOptions.reasoningEffort`（implement worker 固定 low，planner / verify 跟随主代理本轮等级），路由不提供该 effort 时省略，避免 provider 拒绝导致 worker 起不来。
+
+### 阶段工具与门禁准入
+
+工具表只在实现阶段收窄；其余阶段工具都可见，能不能用由下表按门禁判定。
 
 | 阶段                  | 主代理能用的工具                                                                           |
 | --------------------- | ------------------------------------------------------------------------------------------ |
 | 需求分析 requirements | 读文件、搜索、检查命令；不能改文件、不能验证、不能委派                                     |
 | 规划 plan             | 读 + `delegate_plan` + `todo_write`；先用 `coding_handoff` 记录 goal，再写任务单           |
 | 实现 implement        | `delegate_implement`、`coding_handoff`、`todo_write`、shell（`bash` / `pwsh`）与控制类工具 |
-| 验证 verify           | 读 + `run_verification` / `delegate_verify` + `todo_write`；临时命令只复现失败             |
-| 交付 deliver          | 只读汇报；可把已完成条目勾成 completed；预算耗尽时为 BLOCKED 交付                          |
+| 验证 verify           | 读 + `run_verification` / `delegate_verify` + `todo_write`；写类工具可见但被门禁拒绝；临时命令只复现失败 |
+| 交付 deliver          | 工具表不收窄：命令与写类可见，调用被门禁拒绝；可把已完成条目勾成 completed；预算耗尽时为 BLOCKED 交付 |
 
 - plan 阶段没有任务单不能进入实现。任务单严格大于三条（多文件改动）时，未派发过 `delegate_plan` 不能进入实现——planner 为 `auto` 时门禁跳过，主 Agent 自身就是 planner 模型时同样跳过，单文件小改 1-3 条不强制。
 - implement 阶段能自己跑安装、`git` 与一次性命令；编辑工具被移除，改文件仍走 `delegate_implement`。
@@ -76,7 +94,7 @@ Coding 会话里有两个可视化出口，都只读，数据来自持久会话�
 
 1. **模式**：自动 / 问答 / 审查 / Codex 四个按钮，只有最新一轮可点；点选走静默 `/coding set <模式>`，不新起一轮。
 2. **阶段**：该模式开放的阶段路径，当前阶段高亮、已走过的阶段置灰；要调整阶段用 `/coding stage <阶段>`。
-3. **推理**：本轮生效的等级（Low / High / Max）与来源（自动 / 会话覆盖 / 对话框选择 / 设置固定），未定级时显示「待确定」。
+3. **推理**：本轮生效的等级（Low / High / Max）与来源（自动 / 会话覆盖 / 对话框选择 / 设置固定），未定级时显示「待确定」；实现与交付阶段由阶段策略定级，显示为「自动」并给出实际等级。
 4. **验证 · 任务单 · 改动**：验证状态（未验证 / 已验证 / 验证失败）、任务单进度 `任务 done/total`、已改文件数，以及正在执行的工具。
 
 使用规则：

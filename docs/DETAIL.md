@@ -81,7 +81,9 @@ delegate_implement · coding_handoff · todo_write · bash · pwsh · coding_sta
 
 表里把 `bash` 与 `pwsh` 都写进 allow-list，因为每个平台只有一个存在，而 `tools.restrict` 会拒绝它不认识的工具名；真正的按平台收窄由 `syncTable` 的 known 过滤完成。
 
-`delegate_*` 派发时显式传入：`provider: 'spawn'`（新起子会话，不继承父上下文）、`agentPreset`（子代理的工具白名单，verify 按任务规模在 `dsh-coding-verify` 与 `dsh-coding-verify-instructions` 之间选一个）、`agentOptions.provider` / `agentOptions.model`（配置里的 worker 路由）、`delivery: 'caller'`（结果只回给本次调用）、`outputSchema`（约束结构化报告）。子代理拿到全新的扁平注册作用域，父级 `restrict` 不会带入，因此白名单只能写在组合里。
+只有实现阶段下发 allow-list；其余阶段 `stageToolTable` 返回 `undefined`，`syncTable` 会 dispose 旧限制回到整表。原因在缓存：请求的 tools 数组排在 messages 之前，阶段间换集合会让整段对话前缀缓存失效（实测进入 implement / verify / deliver 的三步命中率掉到 0–1%）。
+
+`delegate_*` 派发时显式传入：`provider: 'spawn'`（新起子会话，不继承父上下文）、`agentPreset`（子代理的工具白名单，verify 按任务规模在 `dsh-coding-verify` 与 `dsh-coding-verify-instructions` 之间选一个）、`agentOptions.provider` / `agentOptions.model`（配置里的 worker 路由）与 `agentOptions.reasoningEffort`（implement 固定 low，planner / verify 跟随主代理当前等级，路由不提供时省略）、`delivery: 'caller'`（结果只回给本次调用）、`outputSchema`（约束结构化报告）。子代理拿到全新的扁平注册作用域，父级 `restrict` 不会带入，因此白名单只能写在组合里。
 
 `delegate_plan` 的尝试记账：派发前（模型可用性校验之前）就写入 `state.planner = { route, outcome: 'failed', at }`，所以路由不可用、启动失败或 worker 未完成都不会把 codex 流程锁死——失败也是一次尝试，门禁随即打开；派发结束再按实际结果把 `outcome` 改写为 `completed` / `failed`。门禁只看「有没有尝试」，`outcome` 只用于状态行展示（`planner completed|failed`），不新增 Session 事件，也不进投影字段。
 
@@ -149,14 +151,29 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 - 恢复默认只回填 `defaultMode`、三个模型（回填 `auto`）、`language`、`reasoning`（`DEFAULT_DRAFT`），不自动保存。
 - 页面顶部固定显示「请保持 Coding 预设全部开启状态，否则本插件无法工作。」；模型提示在无效时为警告色、有效时为普通提示色。
 
-### 2.5 推理层：自动分类 + 配置固定 + 会话覆盖
+### 2.5 推理层：配置 / 自动分类 / 会话覆盖 × 阶段策略（针对 DeepSeek 优化）
 
-`src/reasoning/reasoning.ts` 在每次模型调用前决定本轮的推理等级。四个来源，优先级从高到低：
+`src/reasoning/reasoning.ts` 在每次模型调用前决定本步的推理等级，分两层。
+
+第一层决定「基础等级」，四个来源按优先级：
 
 1. 配置 `reasoning: low|high|max`：固定所有轮次，此时 `coding_reasoning` 只报告，不接受覆盖。
 2. 聊天框选择的 effort（会话覆盖）。
 3. `coding_reasoning` 工具（会话覆盖）。
-4. 确定性分类器：问答、建议、单文件保持 Low；多文件、模块级审查或重构 High；项目级搭建、重构、审查，以及无法一次修复的缺陷 Max。同一轮内只升不降。
+4. 确定性分类器：问答、建议、单文件保持 Low；多文件、模块级审查或重构 High；项目级搭建、重构、审查，以及无法一次修复的缺陷 Max。**每轮重新分类：轮内不再累加，也不继承上一轮**。
+
+第二层是阶段策略 `stageReasoning`，把基础等级映射到当前阶段：
+
+| 阶段 | 等级 | 理由 |
+| --- | --- | --- |
+| requirements / plan | 基础等级 | 需求分析与拆单是真正需要推理的地方：`auto` 时由分类器动态决定，配置固定时按配置，聊天框选定时按用户选择。 |
+| verify | 基础等级 | 与计划同级：读失败输出、判断证据是否成立同样值得推理。 |
+| implement | low | 主代理只写 brief 并派发编辑，等级再高也不产生额外价值。 |
+| deliver | low；BLOCKED 或上次验证失败时 high | 正常交付只是汇报；阻塞交付要精确说明失败检查、命令与错误。阶段策略最高只到 high，从不使用 max。 |
+
+阶段策略不改变来源判定：`summary()` 把 implement / deliver 的结果报成来源 `auto`，并在 reason 里注明被覆盖的基础等级（如 `base max`）。聊天框选择的 effort 在这两个阶段会被阶段策略覆盖（不报错，等级仍按阶段走）；`coding_reasoning` 工具则直接拒绝在 implement / deliver 设置覆盖并说明原因。离开这两个阶段后会话覆盖仍然有效。
+
+worker 派发带 `agentOptions.reasoningEffort`：implement worker 固定 low；planner 与 verify worker 跟随主代理当前等级。effort id 按 worker 自己的路由解析（`ReasoningController.effortForRoute`，复用 `resolveModelInfo` 的能力缓存）；目录不提供 effort 时省略该字段，避免 provider 直接拒绝让 worker 起不来。
 
 第 2、3 条同属会话覆盖，同级。`agent/inbox/claimed` 在 Host 快照 step selection 之前同步选 effort，`agent/pre-step` 再兜底；选择经 `agent.model.select()` 写入，因此从下一步生效。
 
@@ -170,7 +187,7 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 
 自动写回：planner 返回的 `tasks` 与 summary、implement 报告的文件（记入 `changes`）与 notes、verify 的 findings 由运行时并入，模型不必重复抄写。交付记录没有自动写回：`delivered` / `followUps` 只由模型在 deliver 阶段显式调用 `coding_handoff({ delivered, followUps })` 写入，插件无法替它总结交付内容，也不为交付记录引入第二个真相源（没有新的 Session 事件，也没有新的投影字段）。
 
-持久化与注入：`checkpointOf` 携带交接记录（与 `verifyAttempts` / `verifyBlocked` 同批），`restoreFromView` 在重启与翻页时读回；`agent/pre-step` 用 `handoffDigest` 注入摘要，摘要里因此多出 `delivered: …` 与 `follow-ups: …` 两行。
+持久化与注入：`checkpointOf` 携带交接记录（与 `verifyAttempts` / `verifyBlocked` 同批），`restoreFromView` 在重启与翻页时读回；`agent/pre-step` 用 `handoffDigestForStep` 注入摘要（去掉任务单、保留已改文件），摘要里因此多出 `delivered: …` 与 `follow-ups: …` 两行；这两行排在 `constraints` / `done` / `decisions` / `findings` / `open` 之后，超出 `HANDOFF_DIGEST_LIMIT` 时先丢交付记录，保证每一步仍能看到当前任务的约束、验收标准与已改文件。
 
 三个 worker 的提示词用 `handoffForWorker` 按角色裁剪：planner 拿 goal / delivered / constraints / 验收标准 / findings / 待答问题；implement 另加 decisions、任务清单与待答问题；verify 拿 goal / 验收标准 / changes / decisions / findings。为控制提示词体积，只有 `plan` 与 `implement` 分片渲染 `Delivered:` 段，`verify` 分片保持原样。
 
@@ -195,18 +212,18 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 
 | 载体         | 位置                                 | 作用域                     | 写入与读取                                                                                                                   |
 | ------------ | ------------------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 阶段契约     | `src/core/contract.ts` 的 `stageContext` | 单个 Step              | `agent/pre-step` 以 `dsh-coding-stage` 消息注入：模式契约 + 阶段路径 + 当前 stage + `statusLine` + handoff 摘要 + 上一次被拒原因 |
+| 阶段契约     | `src/core/contract.ts` 的 `stageContext` / `stageReminder` | 单个 Step | `agent/pre-step` 以 `dsh-coding-stage` 消息注入。整段契约 = 模式契约 + 阶段路径 + 当前 stage + `statusLine` + handoff 摘要 + 上一次被拒原因；同一阶段的后续步只注入提醒 = 阶段路径 + 当前 stage + `statusLine` |
 | 交接记录     | `src/core/handoff.ts`                | 跨阶段、跨轮、跨重启       | 模型经 `coding_handoff` 写、运行时按 worker 报告并入；随 checkpoint 持久化，有界                                         |
 | 结构化任务单 | `todo_write` 产生的 `todo/write` 事件 | 单个会话的 plan / implement | 事件折叠进内存态 `state.plan`，进度又由 checkpoint 的 `planItems` / `openPlanItems` 进入投影                              |
 | worker 报告  | `outputSchema` + `asWorkerReport`    | 一次派发                   | 校验后写回交接记录（或验证记录）与 `state.worker`，再进入下一步的契约                                                     |
 
-阶段之间：每步只注入当前阶段的契约。阶段推进后，下一步立刻拿到新阶段的契约段与刷新后的状态行，上一阶段的规则不再注入，提示词里只有当前该遵守的那一段；跨阶段真正带过去的只有交接记录——模型在上一阶段写进 `coding_handoff` 的内容，经 `handoffDigest` 出现在下一步的 `## Handoff` 段。
+阶段之间：契约分「整段」与「提醒」两种注入，由 `needsFullContract` 判定。整段契约在上述载体变化时注入：mode 或 stage 变了、交接记录被写过（`handoffRevision` 变化）、上一步的门禁拒绝要带到下一步，以及每隔 `CONTRACT_REFRESH_STEPS`（20）步兜底重发一次（防止压缩把历史里的规则吃掉）。其余步只注入 `stageReminder`：阶段路径 + 当前 stage + `statusLine`，`auto` 模式再多一行「还没选工作流」的待决提示。原因是 DSH 会把会话历史在后续每一步重发——整段契约一旦写进历史就一直在，逐步重复只会让它被反复计费；而真正会变的只有状态行。压缩（`compaction/summary`）会遮蔽更早的历史，可能把整段契约一起吃掉，所以收到该事件时把 `contractAge` 置满，下一步强制整段重发，而不是等 20 步的兜底。跨阶段带过去的仍只有交接记录——模型写进 `coding_handoff` 的内容经 `handoffDigestForStep` 进入整段注入的 `## Handoff` 段（任务单已由 `todo_write` / `delegate_plan` 的结果给过、摘要不再重复；已改文件保留在摘要里，交付阶段要据此写出文件清单，压缩后尤其需要）。
 
 子代理之间：每个 worker 都是新作用域。spawn provider 不继承父上下文，每个 worker 拿到全新的扁平注册作用域；提示词在派发时现拼：自包含 brief + 本角色 handoff 分片（`handoffForWorker`）+ 状态行（planner 与 verify）+ handoff 里没有 tasks 时附上的任务单文本（implement 与 verify）。回报写回：planner 的 `tasks`（整体替换）与 summary 记入 `findings`；implement 的 `changes`（按 `file` 合并）与 notes 记入 `findings`，同时更新 `files` / `edits` 并清空旧的验证结果；verify 记 `source: 'worker'` 的验证记录与 `findings`。worker 之间共享的是记录，不是对话：同一时刻只有一个 worker 槽位，`state.worker` 仍在运行中时并发派发直接报错。派发失败（模型不可用、启动失败、worker 未完成）走 `recordFailure`，下一次 `agent/pre-step` 用 `takeFailureNotice` 注入一条一次性通知，成功后 `clearFailure` 清除。
 
-跨轮：内存缓存 + 每步重新注入。活跃 Agent 的状态是内存缓存（`CodingStateStore`，`WeakMap<agent>` 加 `bySession` 索引），不写进对话；每步都重新渲染并注入契约，所以下一轮第一步看到的是「当前 stage / 任务进度 / 验证状态 / 交付记录摘要」，而不是上一轮的对话摘要。`/coding stage <name>` 用 `agent.steer` 注入一条控制消息，从下一步生效；`/coding <mode>` 用 `agent.followup` 起新一轮；`/coding set <mode>` 只改状态、不起 Turn。
+跨轮：内存缓存 + 每步重新渲染。活跃 Agent 的状态是内存缓存（`CodingStateStore`，`WeakMap<agent>` 加 `bySession` 索引），不写进对话；每步都重新渲染并注入状态行（整段契约按上面的签名规则重发），所以下一轮第一步看到的是当前的 stage、任务进度与验证状态，而不是上一轮的对话摘要；交接记录摘要随整段注入出现。`/coding stage <name>` 用 `agent.steer` 注入一条控制消息，从下一步生效；`/coding <mode>` 用 `agent.followup` 起新一轮；`/coding set <mode>` 只改状态、不起 Turn。
 
-跨重启 / 重开：状态是缓存，Session 日志是真相。`agent/created` → `restore()` → 读投影 `dshCodingStage` 的 `stateOf` → `restoreFromView`；投影里既没有 checkpoint 也没有任务单（全新会话）时不做恢复。恢复 mode / stage / plan / checkpoint（`handoff`、`verification`、`verifyAttempts`、`verifyBlocked`、`worker`、`planner`、`files`、`edits`、`runId` / `turn` / `step`），并把 `requirementsObserved` 至少置 1：checkpoint 证明上一段会话已经勘察过工作区。明确不恢复 `refusal` / `lastRefusal`（旧的门禁拒绝不能阻塞重启后的第一步）与 `failureNotice`（原因已经通知过一次）；`failure` 本身随 checkpoint 恢复，但不再重复通知。失败签名计数归零——重启无法知道上一次的失败签名，`sameFailureCount` 与 `lastFailureSignature` 从头开始，`deliveryBlocked` 也回到未阻塞。
+跨重启 / 重开：状态是缓存，Session 日志是真相。`agent/created` → `restore()` → 读投影 `dshCodingStage` 的 `stateOf` → `restoreFromView`；投影里既没有 checkpoint 也没有任务单（全新会话）时不做恢复。恢复 mode / stage / plan / checkpoint（`handoff`、`verification`、`verifyAttempts`、`verifyBlocked`、`worker`、`planner`、`files`、`edits`、`runId` / `turn` / `step`），并把 `requirementsObserved` 至少置 1；`contractSignature` / `contractAge` / `handoffRevision` 非持久化，恢复后从「未整段注入」开始，下一步必然拿到完整契约：checkpoint 证明上一段会话已经勘察过工作区。明确不恢复 `refusal` / `lastRefusal`（旧的门禁拒绝不能阻塞重启后的第一步）与 `failureNotice`（原因已经通知过一次）；`failure` 本身随 checkpoint 恢复，但不再重复通知。失败签名计数归零——重启无法知道上一次的失败签名，`sameFailureCount` 与 `lastFailureSignature` 从头开始，`deliveryBlocked` 也回到未阻塞。
 
 `planner` 尝试随整值 checkpoint 持久化（`checkpointOf`），由 `restoreFromView` 读回：旧 checkpoint 没有该字段视为「本会话未尝试」；形状畸形（缺 `route`、`outcome` 不是 `completed` / `failed`、`at` 不是数字）时 `asCheckpoint` 整值拒绝，而不是静默丢弃。有尝试时状态行多一段 `planner completed|failed`。
 
@@ -220,11 +237,13 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 6. turn 快照只有 mode / stage / verification / planItems / openPlanItems / edits，不含交付记录——交付记录只存在于 checkpoint 的 handoff 里；
 7. 交接文档是本轮状态的快照，不含对话正文、worker 迭代过程与验证输出全文；下一轮续接仍以 `coding_handoff` 的实时记录为准。
 
+上下文预算：会话历史在当前 DSH 实现里是累积的——注入的阶段契约、工具结果与调用参数会留在历史里，并被后续每一步重发，直到被压缩替换。所以契约只在变化时整段注入（其余步一行提醒，每 20 步兜底重发），并且 Coding 预设在自己的隔离组里打开自动压缩：`compaction-basic` 的 `auto: true`，阈值 `thresholdRatio: 0.65`（路由窗口约三分之二；阈值越高压缩次数越少、历史重写越少，代价是单次 prompt 更大），摘要输出上限 `maxTokens: 8192`；压缩触发时 `tool-result-pruner` 把超长工具结果裁到 `thresholdChars: 4096` / `headChars: 1200` / `tailChars: 1000`。压缩只替换对话历史，阶段、任务单、验证记录与交接记录都在整值 checkpoint / 投影里；门禁与状态推进不读历史，所以压缩不会改变当前阶段、放行或拒绝任何门禁，下一步仍会重新注入当前阶段契约与状态行。
+
 一次完整往返：
 
 ```text
 用户消息
-  └─ agent/pre-step：注入阶段契约 + statusLine + handoff 摘要（含 delivered: … / follow-ups: …）
+  └─ agent/pre-step：变化时注入整段契约（+ statusLine + handoff 摘要），其余步只注入 statusLine 提醒
       └─ 模型工具调用
           ├─ 门禁判定（pre-execute waterfall → guard）
           ├─ delegate_* 派发：brief + 本角色 handoff 分片 + 状态行 → worker 结构化报告
@@ -291,11 +310,11 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 
 | 阶段         | 要点                                                                                                                                                                          |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| requirements | 确认目标、交付物、约束；读 AGENTS.md 与目标文件；只读；用 `coding_handoff` 记录 goal / constraints / acceptance（codex 无 goal 不能进 plan）；需求不清用 `coding_mode` 回退问答 |
-| plan         | 目标与可观察验收；若 handoff 已有 `Delivered` 段，按续接轮处理（从该记录与 follow-ups 出发，不重做上一轮）；`delegate_plan` 输出单一职责子任务，并自动并入交接记录；每个子任务写清目标、涉及文件、验收标准、不碰的范围；`todo_write` 小改单文件 1–3 步、多文件 4–6 步，严格大于三条必须先 `delegate_plan`（派发失败也算尝试；planner 为 `auto`、主 Agent 是 planner 路由或 `requirePlanner: off` 时豁免） |
-| implement    | 主代理不能编辑；给 worker 自包含任务并带上交接的 goal / constraints / 验收标准；报告的文件自动并入 changes；编辑数决定验证门禁；改动触及对外行为时，把受影响的文档更新作为任务单一条派发（内部重构与只改测试不要求） |
-| verify       | 先窄后宽；先有 acceptance 才能进入；失败按预算记账，耗尽后 deliver 只能 BLOCKED；不得声称未运行的检查                                                                         |
-| deliver      | 需 goal + acceptance；结束前用 `coding_handoff({ delivered, followUps })` 写回交付记录（下一轮与重开的会话读记录，不读本轮正文）；先结论、再文件路径、再验证证据与残余风险；BLOCKED 交付只报失败证据 |
+| requirements | 确认目标、交付物、约束；读 AGENTS.md 与目标文件；只读；区分「读到的」与「推断的」——选定解读写进 `decisions`、未决写进 `open`、结论依赖的假设写进 `findings`（后续阶段从这里读，不重新推导）；需求有歧义先列多种解读与代价再问，有更简方案先指出，发现代码与需求矛盾先暂停澄清；用 `coding_handoff` 记录 goal / constraints / acceptance（codex 无 goal 不能进 plan） |
+| plan         | 目标与可观察验收；若 handoff 已有 `Delivered` 段，按续接轮处理（从该记录与 follow-ups 出发，不重做上一轮）；`delegate_plan` 输出单一职责子任务，并自动并入交接记录；每个子任务写清目标、涉及文件、验收标准、不碰的范围；一次性需求不做抽象与可配置性，更简方案优先；把目标转成可执行检查写进任务 `acceptance`（缺陷=复现用例、新校验=异常输入、重构=既有测试）；`todo_write` 小改单文件 1–3 步、多文件 4–6 步，严格大于三条必须先 `delegate_plan`（派发失败也算尝试；planner 为 `auto`、主 Agent 是 planner 路由或 `requirePlanner: off` 时豁免） |
+| implement    | 主代理不能编辑；给 worker 自包含任务并带上交接的 goal / constraints / 验收标准；brief 必须写明边界与编辑纪律（只改任务相关行、不顺手重构或重排、匹配现有风格、只删本次引入的失效导入、原有死代码只报告不删除）；worker 报告的文件自动并入 changes，编辑数决定验证门禁；改动触及对外行为时，把受影响的文档更新作为任务单一条派发（内部重构与只改测试不要求） |
+| verify       | 先窄后宽；先有 acceptance 才能进入；按计划声明的 acceptance 逐条核（缺陷看同一命令红转绿、重构看既有套件全绿、新校验看异常输入失败），没触达改动的绿灯不算证据；失败按预算记账，耗尽后 deliver 只能 BLOCKED；不得声称未运行的检查 |
+| deliver      | 需 goal + acceptance；结束前用 `coding_handoff({ delivered, followUps })` 写回交付记录（下一轮与重开的会话读记录，不读本轮正文）；先结论、再文件路径、再验证证据与残余风险；对着记录汇报：需求阶段的 goal、计划的边界、验证引用的 acceptance，并说明哪条验收有证据；BLOCKED 交付只报失败证据；交付成功后提示开新会话接手下一个任务，可一键生成交接文档（`/coding memory`，卡片上也有按钮） |
 
 ## 4. 配置参考
 
@@ -307,7 +326,7 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 | `implementWorkerModel`  | 是（`auto` 或 `provider/model`） | `auto` | `auto` 派发时跟随主代理当前模型；也可填 `provider/model`                                                |
 | `verifyWorkerModel`     | 是（`auto` 或 `provider/model`） | `auto` | `auto` 派发时跟随主代理当前模型；也可填 `provider/model`                                                |
 | `language`              | 否                               | `auto` | `auto` 跟随 DSH 界面 → 系统语言 → 宿主 locale                                                           |
-| `reasoning`             | 否                               | `auto` | `auto` 每轮分类；`low`/`high`/`max` 固定所有轮次                                                        |
+| `reasoning`             | 否                               | `auto` | `auto` 每轮分类；`low`/`high`/`max` 固定基础等级；implement 固定 low、deliver 按是否阻塞取 low/high（阶段策略优先） |
 | `maxVerifyAttempts`     | 否                               | `5`    | 允许的失败验证次数；`0` 不限制；耗尽后放行 BLOCKED 交付                                                 |
 | `maxSameFailure`        | 否                               | `2`    | 相同失败签名连续出现上限；`0` 不限制                                                                    |
 | `verificationTimeoutMs` | 否                               | `360000` | 单次验证命令超时（ms），`0` 不限制；超时记为失败                                                      |
@@ -317,7 +336,7 @@ worker 路由只有两种取值：`auto` 或显式 `provider/model`。`auto` 在
 
 ## 5. 已知限制
 
-1. 门禁是工具级边界，不按命令语义逐条判定。`bash` / `pwsh` 属于 `exec` 类，同类里既有只读检查也有能改文件的命令，插件只按类判定、无法区分——这是有意保留的能力缺口。因此 `exec` 在 requirements、plan、implement、verify 都准入，只有 `deliver` 不授予（交付只报告，不执行命令）；implement 阶段主代理可以自己跑安装、`git` 与一次性命令，但编辑文件仍然只能通过 `delegate_implement`，`apply_patch` / `edit` / `write` 既不在工具表里，也被门禁拒绝。verify 的正式检查仍走 `run_verification` 以留下可交付的证据，临时命令只用于复现失败。双层仍然一致：门禁按类拒绝（`checkTool`），工具表按名字裁剪（`IMPLEMENT_TABLE` 同时列 `bash` 与 `pwsh`，由 `syncTable` 按平台收窄）；verify worker 本身没有 shell。
+1. 门禁是工具级边界，不按命令语义逐条判定。`bash` / `pwsh` 属于 `exec` 类，同类里既有只读检查也有能改文件的命令，插件只按类判定、无法区分——这是有意保留的能力缺口。因此 `exec` 在 requirements、plan、implement、verify 都准入，只有 `deliver` 不授予（交付只报告，不执行命令）。工具表只裁 implement 一档：deliver 的命令、verify 的写类工具仍然可见，由 `checkTool` 按准入类拒绝；双层一致在 implement 阶段成立（表里没有 `apply_patch` / `edit` / `write`，门禁也拒绝）。implement 阶段主代理可以自己跑安装、`git` 与一次性命令，但编辑文件仍然只能通过 `delegate_implement`。verify 的正式检查仍走 `run_verification` 以留下可交付的证据，临时命令只用于复现失败。工具表按名字裁剪时 `IMPLEMENT_TABLE` 同时列 `bash` 与 `pwsh`，由 `syncTable` 按平台收窄；verify worker 本身没有 shell。
 2. DSH 没有隐藏预设的开关，本插件只能在 Host 侧过滤对外花名册：worker 预设（planner / implement / verify 与带仓库指令的 verify 变体，共四个）仍在注册表中供子代理派发，但不出现在客户端预设列表。
 3. 不写自定义持久事件类型：DSH 拒绝重开含未知非 `ignorable` 事件的会话，所以投影折叠的是本插件工具已经产生的持久事件。
 4. 未分类的第三方工具不受阶段门禁约束：门禁只覆盖它能判断语义的编码工具，这样不会误伤其他插件的交互类工具。

@@ -2,10 +2,19 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
-## 未发布
+## 0.1.1（待发布）
+
+对应标签 `v0.1.1`；`package.json` 版本为 `0.1.1`。本版在 rc4 的基础上新增「Token 消耗优化」三项（上下文预算、契约注入节奏、按阶段分配推理等级），并包含下方原有的 `/coding init` 与交接文档改动。
 
 ### 新增
 
+- 上下文预算：Coding 预设的隔离压缩组开启自动压缩（`compaction-basic` 的 `auto: true`、`thresholdRatio: 0.65`、摘要输出上限 `maxTokens: 8192`）；压缩触发时 `tool-result-pruner` 把超长工具结果裁到 `thresholdChars: 4096` / `headChars: 1200` / `tailChars: 1000`。阈值取 0.65 是为了更少的压缩次数、更少的历史重写，代价是单次 prompt 更大。目标是给按步累积的会话历史设上限（参考会话 343 步涨到 49 万 tokens），同时不改变阶段与验证记录的持久化位置。
+- 阶段契约按签名注入：新增 `stageSignature` / `needsFullContract` / `stageReminder`。整段契约只在 mode 或 stage 变化、交接记录被写过（`handoffRevision`）、上一步门禁拒绝、距上次整段注入满 `CONTRACT_REFRESH_STEPS`（20）步、以及收到 `compaction/summary` 之后注入；其余步只注入「阶段路径 + 当前 stage + 状态行」三行提醒，`auto` 模式额外一行「还没选工作流」的待决提示。单步注入从约 2,000 字符（整段）降到约 320 字符（提醒）。
+- 交接摘要新增 `handoffDigestForStep`：去掉任务单（`todo_write` / `delegate_plan` 已返回、状态行有进度），保留 goal / delivered / constraints / done / decisions / findings / open / follow-ups 与已改文件（交付阶段要据此写文件清单，压缩后尤其需要）。
+- 推理阶段策略 `stageReasoning`（针对 DeepSeek 路由优化）：requirements / plan / verify 跟随基础等级（配置、auto 分类、聊天框、`coding_reasoning`），implement 固定 low，deliver 正常 low、BLOCKED 或上次验证失败 high；阶段策略最高只到 high，永不使用 max。
+- worker 派发带 `agentOptions.reasoningEffort`：implement worker 固定 low，planner / verify worker 跟随主代理当前等级；effort id 按 worker 自己的路由经 `effortForRoute`（复用 `resolveModelInfo` 缓存）解析，目录不提供时省略该字段。
+- 交接记录的所有写入统一走 `state.ts` 的 `applyHandoff`，并自增 `handoffRevision`；同一毫秒内的两次写入也不会被契约签名当成「没变化」。
+- 交付契约新增一条：交付后提示为下一个任务开新会话，并提到 `/coding memory`（卡片上也有按钮）可一键生成交接文档，新会话按它接手。
 - `/coding init [-update] [-modules]`：用本会话当前模型生成或增量更新项目级与模块级 `AGENTS.md`；`-modules` 逐个模块处理模块级文档，`-update` 只改受影响章节。模型输入包含现有文档正文（更新时）、项目事实与确定性草稿、源码与 README/docs 的有界摘录、变更文件列表（更新时）以及模块路径与模块内文件（模块级），总字符与单文件摘录都有上限。
 - 空项目（没有任何源码文件）只回一行提示：不扫描模块、不读写文档、不调用模型。
 - 模型输出只取 `##` 章节（项目级不写「模块索引」，该表由插件回写），章节与顺序由模型按项目内容决定；更新时未受影响章节逐字保留，结果截断到 150 行；模型读不到或调用失败时返回 error 回执且不写文件。
@@ -16,6 +25,11 @@
 
 ### 变更
 
+- 删除同一轮内「只升不降」的推理等级累加：每轮从配置 / 聊天框 / `coding_reasoning` / 分类器重新算出基础等级，再按阶段映射，轮内不再继承更高等级；会话覆盖（聊天框、`coding_reasoning`）仍跨轮有效。
+- `coding_reasoning` 在 implement / deliver 阶段拒绝设置覆盖，并说明阶段策略（这两个阶段由插件定级）；离开这两个阶段后覆盖照旧有效。
+- `contractSignature` / `contractAge` / `handoffRevision` 是内存字段，不写进 checkpoint；重启或恢复后的第一步必然整段注入一次。
+- 工具表收敛为两档：只有 implement 裁剪（`IMPLEMENT_TABLE`），requirements / plan / verify / deliver 不安装限制，阶段切换不再整段废掉前缀缓存；deliver 的边界改由门禁保证（命令可见、调用被拒）。`STAGE_CLASSES` 未变，变化只是「看得见、用不了」。
+- 压缩阈值 `thresholdRatio` 由 0.5 提到 0.65（路由窗口约三分之二）。
 - 文档生成入口由独立命令收敛为 `/coding init [-update] [-modules]` 子命令，`/coding` 的 `description` 与 `input.hint` 同步；命令注册从 Host bundle 移到 preset（`ctx.llm`、`agent` 与沙箱策略都在那里），`src/index.ts` 不再注册该命令。
 - 项目级与模块级文档的正文改由本会话当前模型生成（`leadRouteOf` → `ctx.llm.prepareCall` → `prepared.stream` → `BlockAssembler`），不再回退为模板渲染；模型路由不新增配置字段或 worker 预设，也不做回退。
 - `/coding init` 异步化：命令只做轻量预检（空项目、读不到本会话模型同步回执），其余立即返回「已开始文档生成（后台执行；模型 <route>）」，不再同步等待模型；后台优先 `agent.runMaintenance`、agent 忙时退回 detached + 独立超时、每 agent 单飞，完成或失败经 `agent.followup(controlMessage(text, '文档生成回执'))` 通知（正文注明这是运行时回执、无需调用工具），后台不使用命令 signal。实现在新增的 `src/commands/coding-init-async.ts` 与 `src/lib/background-task.ts`。
@@ -29,6 +43,17 @@
 ### 修复
 
 - 写出的 `AGENTS.md` 不再残留 `<!-- TODO: 待补充 -->` 等占位符：写出前按行清洗（`scrubPlaceholders`），清空后的章节整节移除（`isEmptyDocBody` / `pruneEmptySections`）；回执也不再统计「待补充」数量，只在有写盘时补一行 `共写入 N 篇文档。`。
+- 压缩可能把历史里的阶段契约一起吃掉：收到 `compaction/summary` 事件时把 `contractAge` 置满，强制下一步整段重发，而不是等 20 步兜底。
+- 交付阶段拿不到已改文件清单：`handoffDigestForStep` 只去掉任务单、保留 `changes`，压缩后交付仍能按文件汇报。
+
+### 配置
+
+- 不新增配置字段。自动压缩与裁剪值写在 bundle 的 `cordis.patch.yml`（`auto: true` / `thresholdRatio: 0.65` / `maxTokens: 8192` / `thresholdChars: 4096` / `headChars: 1200` / `tailChars: 1000`）；阈值越高压缩次数越少、历史重写越少，代价是单次 prompt 更大。阶段策略固化在 `stageReasoning`，worker effort 走 `agentOptions.reasoningEffort`。
+
+### 测试
+
+- 测试总数 321，全部通过（`pnpm test`，先执行 `pnpm build`）。
+- 新增断言：契约注入节奏（首次整段 / 同阶段提醒 / 阶段与模式变化 / 交接 revision / 拒绝 / 每 `CONTRACT_REFRESH_STEPS` 步 / `compaction/summary` 后强制整段）、`stageReminder` 不含阶段规则且 `auto` 带待决提示、`handoffDigestForStep` 去掉 tasks 保留 changes、阶段策略（requirements/plan/verify 跟随基础等级、implement low、deliver 正常 low / 阻断 high、chat-box 选择在 implement 被丢弃、同轮不继承更高等级、summary 标注 base）、worker 派发 `reasoningEffort`（implement low / planner 跟随主代理 / 目录无 effort 时省略）、implement 与 deliver 拒绝 `coding_reasoning` 覆盖。
 
 ## 0.1.1-rc3（已发布）
 
