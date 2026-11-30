@@ -117,6 +117,13 @@
           - id: dsh-coding-preset
             name: "dsh-coding/preset"
 
+          # Context budget of one Coding session. A multi-step turn resends the
+          # accumulated history on every step, and the per-step stage contract
+          # rides in that history, so an unbounded session grows its prompt on
+          # every step. Compaction bounds it: the stage machine keeps its state
+          # in the whole-value checkpoint and the projections, never in the
+          # transcript, so condensing the transcript cannot move a gate, lose a
+          # verification record, or change the current stage.
           - id: compaction
             name: cordis:group
             group: true
@@ -127,15 +134,26 @@
               - id: compaction-basic
                 name: "@deepseek-ai/dsh-compaction-basic"
                 config:
-                  auto: false
+                  # Compact past two thirds of the routed window. Every
+                  # compaction rewrites the history, and a rewritten history
+                  # invalidates the whole prefix cache, so a higher threshold
+                  # buys fewer rewrites at the cost of a larger prompt.
+                  auto: true
+                  thresholdRatio: 0.65
+                  # The summary is a bounded handoff note, not a transcript;
+                  # the default cap follows headroomTokens (65536).
+                  maxTokens: 8192
               - id: command-compact
                 name: "@deepseek-ai/dsh-command-compact"
               - id: tool-result-pruner
                 name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
                 config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
+                  # Trimming only runs once a compaction trigger qualifies, and
+                  # then only up to these budgets: a 4096-character result keeps
+                  # its head and its tail (where errors live) and drops the rest.
+                  thresholdChars: 4096
+                  headChars: 1200
+                  tailChars: 1000
 
     # Planner worker: read + search + web only. It explores the project and
     # produces a single-purpose task list; it cannot edit, run a shell, or

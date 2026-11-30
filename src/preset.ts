@@ -17,6 +17,7 @@
  *
  * @module dsh-coding/preset
  */
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createCodingInitSubmitter } from './commands/coding-init-async.js'
 import { agentScopeOf, createCodingInitHandler, sandboxPolicyOf, serviceOf } from './commands/coding-init.js'
@@ -42,8 +43,8 @@ import {
 } from './config/models.js'
 import {
   handoffDigest,
+  handoffDigestForStep,
   handoffForWorker,
-  mergeHandoff,
   type HandoffPatch,
   type HandoffTask,
 } from './core/handoff.js'
@@ -62,6 +63,7 @@ import {
 } from './core/stages.js'
 import {
   CodingStateStore,
+  applyHandoff,
   applyMode,
   applyStage,
   checkAdvance,
@@ -82,7 +84,7 @@ import {
   takeLastRefusal,
   type CodingState,
 } from './core/state.js'
-import { stageContext } from './core/contract.js'
+import { CONTRACT_REFRESH_STEPS, needsFullContract, stageContext, stageReminder, stageSignature } from './core/contract.js'
 import { registerVerificationTool } from './tools/verification-tool.js'
 import { codingProjection, type CodingStageView } from './projections/coding-projection.js'
 import { languagePrompt, resolveHostLanguage, type PromptLanguage } from './language/language.js'
@@ -294,7 +296,11 @@ function implementPrompt(task: string, files: readonly string[], acceptance: str
     'Rules:',
     '- The repository instructions (AGENTS.md) are already injected into this session: follow them; do not read the file again.',
     '- Read a file before editing it. Prefer apply_patch for multi-file or multi-hunk changes; use edit for one literal replacement and write for a new file.',
-    '- Change only what the task needs: no drive-by refactor, no unrelated reformatting, no new dependency.',
+    '- Change only what the task needs: no drive-by refactor, no unrelated reformatting, no new dependency. '
+      + 'Match the file\'s existing style; delete only the imports and variables your change left unused; '
+      + 'report pre-existing dead code in notes instead of deleting it.',
+    '- Implement the smallest change that satisfies the acceptance: no abstraction for a one-off need, no option '
+      + 'or config the task does not ask for, no extra layer.',
     '- `acceptance` is the standard this change is measured against: satisfy it. Do not edit files outside the handoff.',
     '- Never commit, push, tag, or open a pull request.',
     '- Finish by calling structured_output exactly once with { ok, summary, files, notes }; files lists every path you changed.',
@@ -343,6 +349,8 @@ function plannerPrompt(task: string, state: CodingState): string {
     '- For every task give `goal` (what changes), `files` (the exact paths in scope), `acceptance` (an observable check that proves it is done), and `avoid` (what it must not touch). One coherent change per task, so an implement worker can finish it from that text alone.',
     '- Produce single-purpose sub-tasks: each task does exactly one thing (one file or one coherent unit), is imperative, and is verifiable. Never bundle unrelated work into one task.',
     '- Order the tasks so each later task depends only on earlier ones.',
+    '- Prefer the smallest decomposition: no abstraction or config the requirement does not need, and every '
+      + 'task\'s acceptance must be a check that can actually be run or read.',
     '- Finish by calling structured_output exactly once with { ok, summary, tasks }; tasks is an array of objects { goal, files, acceptance, avoid }.',
     '',
     '## Requirement',
@@ -503,6 +511,16 @@ export async function apply(ctx: any): Promise<void> {
   const reasoning = new ReasoningController(ctx, config, {
     turnOf: (agent: any) => stateOf(agent)?.turn ?? 0,
     planOf: (agent: any) => stateOf(agent)?.plan?.items ?? [],
+    // The stage decides implement/deliver; a delivery counts as blocked when
+    // the run is blocked either by the retry budget or by the last failing
+    // check.
+    stageOf: (agent: any) => stateOf(agent)?.stage,
+    blockedOf: (agent: any) => {
+      const state = stateOf(agent)
+      return state === undefined
+        ? false
+        : state.deliveryBlocked || state.verifyBlocked !== undefined || state.verification?.passed === false
+    },
   })
 
   /** 每个 agent 当前的 restrict disposer；按 agent 保存，state 重建也能撤销。 */
@@ -526,15 +544,19 @@ export async function apply(ctx: any): Promise<void> {
   }
 
   /**
-   * Re-derive the lead's visible tool table for the current stage. The
-   * allow-list is explicit in every stage: implement keeps the delegation set,
-   * verify/deliver are built from the tools this scope actually has and the
-   * classes the stage admits. Every `agent/pre-step` re-derives the table from
-   * the agent scope's actual tool set, and an unchanged key makes that step a
-   * no-op (re-applying would stack restrictions, skipping would hide a tool
-   * registered inside the stage). The disposer is kept per agent in a WeakMap
-   * rather than on the state object: a state rebuilt after a restart must still
-   * be able to lift the previous agent-scope restriction.
+   * Re-derive the lead's visible tool table for the current stage. Only the
+   * implement stage closes a tool table down to `IMPLEMENT_TABLE`; every other
+   * stage gets `undefined`, which means no restriction at all. The request
+   * carries `tools` before `messages`, so any change to that array invalidates
+   * the prefix cache of the whole conversation; trimming in every stage bought
+   * too little for those rewrites. The `undefined` branch disposes the previous
+   * restriction and clears the key, so implement → verify/deliver releases the
+   * trim and returns to the full table. Every `agent/pre-step` re-derives the
+   * table, and an unchanged key makes that step a no-op (re-applying would stack
+   * restrictions, skipping would hide a tool registered inside the stage). The
+   * disposer is kept per agent in a WeakMap rather than on the state object: a
+   * state rebuilt after a restart must still be able to lift the previous
+   * agent-scope restriction.
    */
   const syncTable = (agent: any, state: CodingState): void => {
     let known: Set<string>
@@ -736,13 +758,36 @@ export async function apply(ctx: any): Promise<void> {
       return { kind: 'reject' }
     }
     const rejection = takeLastRefusal(state)
-    const text = stageContext({
-      mode: state.mode,
-      stage: state.stage,
-      status: statusLine(state),
-      handoff: handoffDigest(state.handoff),
-      ...rejection === undefined ? {} : { rejection },
+    // A Coding step appends its context to the history and the Host resends
+    // that history on every later step, so repeating the whole contract pays
+    // for it again and again. The fragment is restated when the mode, the
+    // stage, or the handoff changed, when a gate refused an advance (a rejected
+    // step drops its own messages), and once every CONTRACT_REFRESH_STEPS as
+    // insurance against a compaction shadowing the earlier fragment. Everything
+    // else is new only in the status line, so only the status line is sent.
+    const signature = stageSignature(state.mode, state.stage, state.handoffRevision)
+    const full = needsFullContract({
+      signature,
+      previous: state.contractSignature,
+      stepsSince: state.contractAge,
+      rejection,
     })
+    const status = statusLine(state)
+    const text = full
+      ? stageContext({
+        mode: state.mode,
+        stage: state.stage,
+        status,
+        handoff: handoffDigestForStep(state.handoff),
+        ...rejection === undefined ? {} : { rejection },
+      })
+      : stageReminder({ mode: state.mode, stage: state.stage, status })
+    if (full) {
+      state.contractSignature = signature
+      state.contractAge = 0
+    } else {
+      state.contractAge += 1
+    }
     // Read after this step's own failures, so a failure raised above travels
     // with the same step's contract. The notice is one-shot: a later step
     // repeats neither the card nor the message.
@@ -762,11 +807,20 @@ export async function apply(ctx: any): Promise<void> {
 
   // ── Durable folds: the plan lives in the Session log ──────────────────────
   ctx.effect(() => ctx.on('session/event', (session: any, event: any) => {
-    if (event.type !== 'todo/write') return
     const sessionId = session?.header?.id
     if (typeof sessionId !== 'string') return
     const state = store.bySessionId(sessionId)
     if (state === undefined) return
+    // A compaction shadows earlier history, including the step that stated the
+    // stage rules in full. Force the next step to restate them instead of
+    // waiting for the periodic refresh, or the model would run with only the
+    // three-line reminder for up to CONTRACT_REFRESH_STEPS and never see the
+    // stage rules again when the run is compressed before the refresh.
+    if (event.type === 'compaction/summary') {
+      state.contractAge = CONTRACT_REFRESH_STEPS
+      return
+    }
+    if (event.type !== 'todo/write') return
     const todos = (event.data as { todos?: unknown }).todos
     if (!Array.isArray(todos)) return
     const items = todos
@@ -780,7 +834,7 @@ export async function apply(ctx: any): Promise<void> {
       .map(item => ({ content: item.content, status: item.status }))
     state.plan = { items, at: typeof event.time === 'number' ? event.time : Date.now() }
     state.updatedAt = state.plan.at
-  }), 'dsh-coding: plan fold')
+  }), 'dsh-coding: session fold')
 
   // ── Per-agent lifecycle ───────────────────────────────────────────────────
   ctx.effect(() => ctx.on('agent/created', async ({ agent }: any) => {
@@ -976,6 +1030,8 @@ export async function apply(ctx: any): Promise<void> {
       'Call with no effort to report the current level and where it came from.',
       'Set low, high, or max only when the user asks to change it or the task has clearly outgrown the current level;',
       'ordinary work is classified automatically and needs no call.',
+      'The stage policy decides implement (low) and deliver (low, or high for a blocked delivery);',
+      'requirements, plan, and verify follow the configured or classified level, which is where an override applies.',
     ].join(' '),
     parameters: {
       effort: {
@@ -1033,6 +1089,13 @@ export async function apply(ctx: any): Promise<void> {
         return report(false, {
           reason: `reasoning is pinned to ${pinned} by the Coding configuration; `
             + 'set reasoning: auto before using an in-session override',
+        })
+      }
+      if (state.stage === 'implement' || state.stage === 'deliver') {
+        return report(false, {
+          reason: `the ${state.stage} stage is fixed by the plugin's stage policy `
+            + '(implement runs at low; deliver runs at low, or at high for a blocked or failed delivery); '
+            + 'an in-session override applies in requirements, plan, and verify',
         })
       }
       reasoning.override(exec.agent, args.effort, state.turn)
@@ -1157,7 +1220,7 @@ export async function apply(ctx: any): Promise<void> {
       }
       if (Object.keys(patch).length > 0) {
         try {
-          state.handoff = mergeHandoff(state.handoff, patch)
+          applyHandoff(state, patch)
         } catch (error) {
           // The record is the workers' only context: a lost merge must reach the
           // lead as a reported failure, not as a silently dropped update.
@@ -1236,6 +1299,26 @@ export async function apply(ctx: any): Promise<void> {
         `${text} Fix the route and call delegate_${role} again; retrying the same route will fail identically.`,
       )
     }
+    // Worker reasoning level: implementation is mechanical (low), while the
+    // planner and the verifier reason like the lead does in that stage, so they
+    // take the lead's current level. The effort id is resolved on the worker's
+    // own route — providers differ — and omitted when the catalog is silent;
+    // a rejected effort would abort the worker before it starts.
+    let reasoningEffort: string | undefined
+    try {
+      const level = role === 'implement'
+        ? 'low'
+        : reasoning.levelOf(exec.agent) ?? 'low'
+      reasoningEffort = await reasoning.effortForRoute(
+        exec.agent,
+        route.provider,
+        route.model,
+        level,
+        exec.signal,
+      )
+    } catch {
+      reasoningEffort = undefined
+    }
     // verify 只有在 codex 且任务复杂时才值得付出整份 AGENTS.md 的上下文：
     // 多子任务意味着跨任务依赖，改动面大意味着需要仓库规则。
     const taskCount = Math.max(state.handoff?.tasks.length ?? 0, state.plan?.items.length ?? 0)
@@ -1257,7 +1340,13 @@ export async function apply(ctx: any): Promise<void> {
         parent: exec.agent,
         signal: exec.signal,
         delivery: 'caller',
-        agentOptions: { provider: route.provider, model: route.model },
+        agentOptions: {
+          provider: route.provider,
+          model: route.model,
+          ...reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: ReasoningEffortId(reasoningEffort) },
+        },
         outputSchema: role === 'plan' ? PLANNER_REPORT_SCHEMA : role === 'implement' ? IMPLEMENT_REPORT_SCHEMA : VERIFY_REPORT_SCHEMA,
       })
     } catch (error) {
@@ -1308,7 +1397,7 @@ export async function apply(ctx: any): Promise<void> {
       // The verifier and the delivery read the handoff, not the worker catalog:
       // record what this dispatch changed and what the worker noted.
       const notes = report.notes?.trim() ?? ''
-      state.handoff = mergeHandoff(state.handoff, {
+      applyHandoff(state, {
         changes: report.files.map(file => ({ file, summary: report.summary })),
         ...notes === '' ? {} : { findings: [notes] },
       })
@@ -1317,7 +1406,7 @@ export async function apply(ctx: any): Promise<void> {
       // The planner's task list becomes the plan the implement workers receive,
       // and its summary is the finding the later stages plan against.
       const summary = report.summary.trim()
-      state.handoff = mergeHandoff(state.handoff, {
+      applyHandoff(state, {
         tasks: report.tasks,
         ...summary === '' ? {} : { findings: [report.summary] },
       })
@@ -1355,7 +1444,7 @@ export async function apply(ctx: any): Promise<void> {
       const findings = reported.length > 0
         ? reported
         : report !== undefined && report.summary.trim() !== '' ? [report.summary] : []
-      if (findings.length > 0) state.handoff = mergeHandoff(state.handoff, { findings })
+      if (findings.length > 0) applyHandoff(state, { findings })
     }
     if (role === 'plan') {
       return {
