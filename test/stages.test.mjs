@@ -4,7 +4,15 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { STAGE_CONTRACT } from '../lib/core/contract.js'
+import {
+  CONTRACT_REFRESH_STEPS,
+  MODE_CONTRACT,
+  STAGE_CONTRACT,
+  needsFullContract,
+  stageContext,
+  stageReminder,
+  stageSignature,
+} from '../lib/core/contract.js'
 import {
   IMPLEMENT_TABLE,
   STAGES_BY_MODE,
@@ -24,6 +32,7 @@ import {
   HANDOFF_ITEMS_LIMIT,
   asHandoff,
   handoffDigest,
+  handoffDigestForStep,
   handoffForWorker,
   mergeHandoff,
 } from '../lib/core/handoff.js'
@@ -321,6 +330,45 @@ test('the plan contract splits work larger than ten sub-tasks into rounds', () =
   assert.match(plan, /\beight\b/i, '规划契约要提醒 handoff 任务清单上限')
 })
 
+test('the requirements contract tells the model to ask instead of guessing', () => {
+  const requirements = STAGE_CONTRACT.requirements
+  assert.match(requirements, /reads several ways/i, '需求契约要列出多种解读')
+  assert.match(requirements, /contradict/i, '需求契约要发现矛盾先停')
+  assert.match(requirements, /`decisions`/, '需求契约要求把选定解读写进 decisions')
+  assert.match(requirements, /`findings`/, '需求契约要求把假设写进 findings')
+})
+
+test('the plan contract rules out one-off abstractions and names the check', () => {
+  const plan = STAGE_CONTRACT.plan
+  assert.match(plan, /one-off/i, '规划契约要点明一次性需求不做抽象')
+  assert.match(plan, /no future-proofing/i, '规划契约要点明白不为未来预留')
+  assert.match(plan, /reproduces/i, '规划契约要把缺陷转成复现检查')
+  assert.match(plan, /`acceptance`/, '规划契约要求把检查写成 acceptance')
+})
+
+test('the implement contract carries the edit discipline into the brief', () => {
+  const implement = STAGE_CONTRACT.implement
+  assert.match(implement, /brief/, '实现契约要求把纪律带进 brief')
+  assert.match(implement, /existing style/i, '实现契约要求匹配现有风格')
+  assert.match(implement, /dead code/i, '实现契约要求死代码只报告不删除')
+})
+
+test('the verify contract checks the declared acceptance, not just a green run', () => {
+  const verify = STAGE_CONTRACT.verify
+  assert.match(verify, /red to green/i, '验证契约要给红转绿口径')
+  assert.match(verify, /never exercised/i, '验证契约要点明没触达改动的绿灯不算证据')
+})
+
+test('the deliver contract reports against the record', () => {
+  assert.match(STAGE_CONTRACT.deliver, /acceptance/, '交付契约要对验收逐条交代')
+  assert.match(STAGE_CONTRACT.deliver, /new session/i, '交付契约要提示为下一个任务开新会话')
+  assert.match(STAGE_CONTRACT.deliver, /\/coding memory/, '交付契约要提到一键生成交接文档')
+})
+
+test('the codex mode contract says artifacts move between stages', () => {
+  assert.match(MODE_CONTRACT.codex, /written artifact/i, 'codex 模式契约要点明阶段之间传递产物')
+})
+
 test('a refused advance is recorded once and cleared once', () => {
   const current = state()
   recordRefusal(current, 'implement', 'no task list')
@@ -351,7 +399,7 @@ test('the implement table is exactly the delegation set', () => {
   assert.equal(tableTrim('requirements'), undefined)
 })
 
-test('stageToolTable 为 verify / deliver 按阶段准入显式裁剪', () => {
+test('stageToolTable 只有 implement 一档裁剪，其余阶段不安装限制', () => {
   // 本 agent scope 实际注册的工具名：编码工具 + 一个类未知的第三方工具。
   const known = [
     'read', 'grep', 'run_verification', 'delegate_verify', 'delegate_plan', 'delegate_implement',
@@ -359,34 +407,15 @@ test('stageToolTable 为 verify / deliver 按阶段准入显式裁剪', () => {
     'coding_reasoning', 'coding_handoff', 'third_party_tool',
   ]
 
-  const verify = stageToolTable('verify', known)
-  for (const name of [
-    'run_verification', 'delegate_verify', 'read', 'bash', 'pwsh', 'todo_write',
-    'coding_stage', 'coding_handoff', 'third_party_tool',
-  ]) {
-    assert.equal(verify.includes(name), true, `${name} 在 verify 阶段仍可见`)
+  // 请求的 tools 数组排在 messages 之前，任何一个阶段的集合变化都会让整段对话前缀缓存失效；
+  // 所以只有 implement 裁剪，verify / deliver 的命令边界交给门禁，不体现在工具表里。
+  for (const stage of ['requirements', 'plan', 'verify', 'deliver']) {
+    assert.equal(stageToolTable(stage, known), undefined, `${stage} 阶段不安装限制`)
   }
-  // delegate_plan / delegate_implement 属 delegate 类，verify 不授予；写类同样被裁掉。
-  for (const name of ['delegate_plan', 'delegate_implement', 'write', 'edit', 'apply_patch']) {
-    assert.equal(verify.includes(name), false, `${name} 在 verify 阶段必须被裁掉`)
-  }
-
-  const deliver = stageToolTable('deliver', known)
-  for (const name of ['read', 'todo_write', 'coding_stage', 'coding_handoff', 'third_party_tool']) {
-    assert.equal(deliver.includes(name), true, `${name} 在 deliver 阶段仍可见`)
-  }
-  // 交付只报告：验证、执行、写与委派动词全部裁掉。
-  for (const name of [
-    'run_verification', 'delegate_verify', 'delegate_plan', 'delegate_implement',
-    'bash', 'pwsh', 'write', 'edit', 'apply_patch',
-  ]) {
-    assert.equal(deliver.includes(name), false, `${name} 在 deliver 阶段必须被裁掉`)
-  }
-
-  // implement 仍用显式表，requirements / plan 不裁剪（undefined 表示保持整表）。
   assert.deepEqual([...stageToolTable('implement', known)].sort(), [...IMPLEMENT_TABLE].sort())
-  assert.equal(stageToolTable('requirements', known), undefined)
-  assert.equal(stageToolTable('plan', known), undefined)
+  // deprecated 的 tableTrim 与新行为一致：只有 implement 返回表。
+  assert.equal(tableTrim('verify'), undefined)
+  assert.equal(tableTrim('deliver'), undefined)
 })
 
 test('stage admissions stay in sync with the tool classes', () => {
@@ -870,4 +899,94 @@ test('the delivery record reaches the digest and the plan/implement slices only'
   assert.match(handoffForWorker(record, 'plan'), /Delivered:/)
   assert.match(handoffForWorker(record, 'implement'), /Delivered:/)
   assert.doesNotMatch(handoffForWorker(record, 'verify'), /Delivered:/)
+})
+
+test('the full contract is restated only when the state or the handoff moved', () => {
+  const signature = stageSignature('codex', 'implement', 3)
+  const same = (input) => needsFullContract({
+    signature,
+    previous: signature,
+    stepsSince: 1,
+    rejection: undefined,
+    ...input,
+  })
+
+  assert.equal(
+    needsFullContract({ signature, previous: undefined, stepsSince: 0, rejection: undefined }),
+    true,
+    'the first step of a session states the rules in full',
+  )
+  assert.equal(same({}), false, 'an unchanged step only needs the status line')
+  assert.equal(
+    same({ previous: stageSignature('codex', 'implement', 2) }),
+    true,
+    'a handoff write restates the digest',
+  )
+  assert.equal(same({ previous: stageSignature('codex', 'verify', 3) }), true, 'a stage change restates the rules')
+  assert.equal(same({ previous: stageSignature('consult', 'implement', 3) }), true, 'a mode change restates the rules')
+  assert.equal(same({ rejection: 'the task list is missing' }), true, 'a refusal is restated with the step after it')
+  assert.equal(
+    same({ stepsSince: CONTRACT_REFRESH_STEPS }),
+    true,
+    'the periodic refresh survives a compaction that condensed the earlier fragment',
+  )
+})
+
+test('the reminder carries the fresh status but never repeats the stage rules', () => {
+  const status = 'plan 1/3 done | verification not run | files changed 0'
+  const reminder = stageReminder({ mode: 'codex', stage: 'implement', status })
+  assert.match(reminder, /Current stage: \*\*implement\*\*/)
+  assert.match(reminder, /Stage path for this mode: requirements → plan → implement → verify → deliver\./)
+  assert.ok(reminder.includes(status), 'the status line is the reason the reminder exists')
+  assert.doesNotMatch(reminder, /### implement/, 'the stage rules stay in the earlier full injection')
+  assert.ok(reminder.length < 300, 'a reminder is a handful of lines')
+
+  const full = stageContext({ mode: 'codex', stage: 'implement', status, handoff: 'goal: g' })
+  assert.match(full, /### implement/)
+  assert.match(full, /## Handoff \(recorded by earlier stages\)/)
+  assert.ok(full.length > reminder.length * 3, 'the full fragment is where the rules live')
+
+  const auto = stageReminder({ mode: 'auto', stage: 'requirements', status })
+  assert.match(auto, /Mode not chosen yet/, 'auto keeps the pending decision visible on every step')
+  assert.doesNotMatch(reminder, /Mode not chosen yet/, 'a chosen mode carries no pending decision')
+})
+
+test('the step digest drops the task list but keeps the changed files', () => {
+  const record = mergeHandoff(undefined, {
+    goal: 'fix the parser',
+    acceptance: ['the failing test passes'],
+    decisions: ['reuse the existing flag'],
+    findings: ['src/a.ts:12 dropped the branch'],
+    tasks: [{ goal: 'edit the parser', files: ['src/a.ts'], acceptance: 'unit test', avoid: 'src/b.ts' }],
+    changes: [{ file: 'src/a.ts', summary: 'added the branch' }],
+  })
+
+  const step = handoffDigestForStep(record)
+  assert.match(step, /goal: fix the parser/)
+  assert.match(step, /done: the failing test passes/)
+  assert.match(step, /decisions: reuse the existing flag/)
+  assert.match(step, /findings: src\/a\.ts:12 dropped the branch/)
+  assert.doesNotMatch(step, /tasks:/, 'todo_write and delegate_plan already returned the task list')
+  assert.match(step, /changes: src\/a\.ts: added the branch/,
+    'the delivery report names the files, and compaction may have shadowed the tool result')
+
+  const full = handoffDigest(record)
+  assert.match(full, /tasks:/, 'the tool result and the worker briefs keep the full digest')
+  assert.match(full, /changes: src\/a\.ts: added the branch/)
+  assert.equal(handoffDigestForStep(undefined), '')
+  assert.equal(
+    handoffDigestForStep(mergeHandoff(undefined, { tasks: [{ goal: 'g', files: [], acceptance: 'a' }] })),
+    '',
+    'a record with nothing but the task list contributes no step context',
+  )
+})
+
+test('a saturated delivery record does not crowd the constraints out of the step digest', () => {
+  const record = mergeHandoff(undefined, {
+    goal: 'g'.repeat(600),
+    delivered: 'd'.repeat(600),
+    constraints: ['only touch src/core/handoff.ts'],
+  })
+  const step = handoffDigestForStep(record)
+  assert.match(step, /constraints: only touch src\/core\/handoff\.ts/, '长交付记录不得把 constraints 挤出摘要')
 })

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as preset from '../lib/preset.js'
 import { IMPLEMENT_TABLE, TOOL } from '../lib/core/stages.js'
+import { CONTRACT_REFRESH_STEPS } from '../lib/core/contract.js'
 
 const CONFIG = {
   defaultMode: 'codex',
@@ -583,6 +584,58 @@ test('delegation requires the implement stage and reports the configured route',
   assert.equal(verify.ok, true)
 })
 
+test('the implement worker is dispatched at low reasoning effort', async () => {
+  const harness = await createHarness()
+  harness.ctx.llm.resolveModelInfo = async () => ({
+    reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }] },
+  })
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+  writePlan(harness, agent)
+  await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
+  await harness.callTool(TOOL.implement, { task: 'fix the bug' }, agent)
+
+  const spec = harness.activations.at(-1)
+  assert.equal(String(spec.agentOptions.reasoningEffort), 'low', 'delegating an edit never needs more than low')
+  assert.equal(spec.agentOptions.provider, 'deepseek-account')
+  assert.equal(spec.agentOptions.model, 'deepseek-flash')
+})
+
+test('the planner worker inherits the level the lead is running at', async () => {
+  const harness = await createHarness()
+  harness.ctx.llm.resolveModelInfo = async () => ({
+    reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }] },
+  })
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await harness.preStep(agent, [{
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: '修改 src/a.ts 和 src/b.ts，共享同一个 mapper' }],
+  }])
+  await reachPlan(harness, agent)
+  await harness.callTool(TOOL.plan, { task: 'plan the work' }, agent)
+
+  const spec = harness.activations.at(-1)
+  assert.equal(spec.agentPreset, 'dsh-coding-planner')
+  assert.equal(String(spec.agentOptions.reasoningEffort), 'high', 'the planning level rides along to the planner')
+})
+
+test('an unknown effort catalog leaves the worker dispatch without an effort', async () => {
+  const harness = await createHarness()
+  harness.ctx.llm.resolveModelInfo = async () => ({})
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+  writePlan(harness, agent)
+  await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
+  await harness.callTool(TOOL.implement, { task: 'fix it' }, agent)
+
+  const spec = harness.activations.at(-1)
+  assert.equal('reasoningEffort' in spec.agentOptions, false, 'a route with no catalog entry is left alone')
+})
+
 test('an auto worker route follows the lead model at dispatch', async () => {
   const harness = await createHarness({ config: { implementWorkerModel: 'auto' } })
   const agent = makeAgent(process.cwd(), harness)
@@ -877,6 +930,85 @@ test('pre-step injects the stage contract instead of a global prompt', async () 
     'the verify contract carries the copyable call',
   )
   assert.match(verifyText, /do not count/i, 'the verify contract refuses shell output as evidence')
+})
+
+test('a step that changed nothing gets the reminder instead of the whole contract', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  const injectedText = (decision) => decision.messages.at(-1).content[0].text
+
+  const first = await harness.preStep(agent, [])
+  assert.match(injectedText(first), /### requirements/, 'the first step states the rules in full')
+
+  const second = await harness.preStep(agent, [])
+  const secondText = injectedText(second)
+  assert.doesNotMatch(secondText, /### requirements/, 'the rules already live in this session history')
+  assert.doesNotMatch(secondText, /Mode `codex`/, 'the mode contract is not repeated either')
+  assert.match(secondText, /Current stage: \*\*requirements\*\*/, 'the reminder still names the stage')
+  assert.match(secondText, /Status: /, 'and carries the fresh status line')
+  assert.equal(second.messages.at(-1).source.kind, 'dsh-coding-stage')
+
+  // A new stage restates its own rules, and the recorded handoff rides along.
+  await reachPlan(harness, agent)
+  const plan = await harness.preStep(agent, [])
+  const planText = injectedText(plan)
+  assert.match(planText, /### plan/, 'a new stage restates its rules')
+  assert.match(planText, /## Handoff \(recorded by earlier stages\)/)
+
+  // A handoff write inside the same stage restates the digest without a stage change.
+  assert.doesNotMatch(injectedText(await harness.preStep(agent, [])), /### plan/)
+  await harness.callTool(TOOL.handoff, { decisions: ['reuse the existing flag'] }, agent)
+  const afterHandoff = injectedText(await harness.preStep(agent, []))
+  assert.match(afterHandoff, /### plan/, 'recorded evidence restates the contract')
+  assert.match(afterHandoff, /decisions: reuse the existing flag/)
+})
+
+test('a compaction makes the next step restate the stage rules', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+
+  const first = await harness.preStep(agent, [])
+  assert.match(first.messages.at(-1).content[0].text, /### requirements/)
+  const reminder = await harness.preStep(agent, [])
+  assert.doesNotMatch(reminder.messages.at(-1).content[0].text, /### requirements/)
+
+  // The Host commits the condensation after the trigger fires; the earlier
+  // fragment that stated the rules may be inside the shadowed range.
+  for (const listener of harness.listeners.get('session/event') ?? []) {
+    listener({ header: { id: agent.session.header.id } }, { type: 'compaction/summary', time: Date.now(), data: {} })
+  }
+
+  const afterCompaction = await harness.preStep(agent, [])
+  assert.match(
+    afterCompaction.messages.at(-1).content[0].text,
+    /### requirements/,
+    'the model must not keep running on the reminder alone after its rules were condensed away',
+  )
+})
+
+test('the contract is restated every CONTRACT_REFRESH_STEPS even when nothing changed', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+
+  const first = await harness.preStep(agent, [])
+  assert.match(first.messages.at(-1).content[0].text, /### requirements/)
+  for (let step = 0; step < CONTRACT_REFRESH_STEPS; step += 1) {
+    const reminder = await harness.preStep(agent, [])
+    assert.doesNotMatch(
+      reminder.messages.at(-1).content[0].text,
+      /### requirements/,
+      `step ${String(step + 1)} is still inside the refresh window`,
+    )
+  }
+  const refreshed = await harness.preStep(agent, [])
+  assert.match(
+    refreshed.messages.at(-1).content[0].text,
+    /### requirements/,
+    'the periodic refresh is insurance against compaction eating the earlier fragment',
+  )
 })
 
 test('a mode without the current stage resets to its entry stage', async () => {
@@ -1248,7 +1380,7 @@ test('a resumed plan stage advances on its recorded task list', async () => {
   assert.equal(advanced.ok, true, 'the restored plan satisfies the plan gate')
 })
 
-test('state 重建后释放旧的 implement 裁剪，verify 重新拿到 run_verification', async () => {
+test('state 重建后释放旧的 implement 裁剪，verify 回到整表', async () => {
   const harness = await createHarness({ exitCode: 0 })
   const agent = makeAgent(process.cwd(), harness)
   await created(harness, agent)
@@ -1281,12 +1413,14 @@ test('state 重建后释放旧的 implement 裁剪，verify 重新拿到 run_ver
   const table = harness.visible()
   assert.equal(table.includes(TOOL.verification), true, 'verify 工具表重新包含 run_verification')
   assert.equal(table.includes(TOOL.verify), true, 'verify 工具表包含 delegate_verify')
-  assert.equal(table.includes(TOOL.implement), false, 'verify 工具表不含 delegate_implement')
-  assert.equal(table.includes('apply_patch'), false, 'verify 工具表不含写类工具')
-  assert.equal(harness.restrictions.length, 1, '重入 implement 与切到 verify 都不叠加限制')
+  assert.equal(table.includes(TOOL.implement), true, 'verify 不再裁剪工具表，delegate_implement 可见')
+  assert.equal(table.includes('apply_patch'), true, 'verify 不再裁剪工具表，apply_patch 可见')
+  assert.equal(table.includes('write'), true, 'verify 不再裁剪工具表，write 可见')
+  assert.equal(table.includes('edit'), true, 'verify 不再裁剪工具表，edit 可见')
+  assert.equal(harness.restrictions.length, 0, '切到 verify 后释放 implement 的裁剪，不再持有任何限制')
 })
 
-test('投影晚就绪时首个 pre-step 重试恢复，并下发 verify 工具表', async () => {
+test('投影晚就绪时首个 pre-step 重试恢复，verify 回到整表', async () => {
   const events = []
   const harness = await createHarness({ projectionEvents: events, exitCode: 0 })
   const agent = makeAgent(process.cwd(), harness)
@@ -1305,14 +1439,14 @@ test('投影晚就绪时首个 pre-step 重试恢复，并下发 verify 工具�
   const restored = await harness.callTool(TOOL.stage, {}, agent)
   assert.equal(restored.stage, 'verify', '重试把 checkpoint 里的阶段恢复回来')
   assert.equal(harness.visible().includes(TOOL.verification), true, '恢复后同步为 verify 工具表')
-  assert.equal(harness.visible().includes('apply_patch'), false, 'verify 工具表不含写类工具')
+  assert.equal(harness.visible().includes('apply_patch'), true, 'verify 不安装限制，写类工具可见但被门禁拒绝')
 
   // 第二次 pre-step 不再重复恢复：不报错、不叠加限制、状态保持 verify。
   const second = await harness.preStep(agent, [])
   assert.equal(second.kind, 'enter')
   const kept = await harness.callTool(TOOL.stage, {}, agent)
   assert.equal(kept.stage, 'verify', '状态保持 verify')
-  assert.equal(harness.restrictions.length, 1, '重试只下发一次限制')
+  assert.equal(harness.restrictions.length, 0, '重试恢复不安装限制')
 })
 
 test('two delegations take distinct worker names', async () => {
@@ -1576,6 +1710,22 @@ test('the reasoning verb stays callable in every stage and in the trimmed implem
   writePlan(harness, agent)
   await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
   assert.equal(harness.visible().includes(TOOL.reasoning), true)
+})
+
+test('coding_reasoning refuses an override in the stages the policy decides', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+  const inPlan = await harness.callTool(TOOL.reasoning, { effort: 'high' }, agent)
+  assert.equal(inPlan.ok, true, 'planning follows the configured level, so an override applies')
+
+  writePlan(harness, agent)
+  await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
+  const inImplement = await harness.callTool(TOOL.reasoning, { effort: 'max' }, agent)
+  assert.equal(inImplement.ok, false)
+  assert.match(inImplement.reason, /stage policy/)
+  assert.match(inImplement.reason, /implement runs at low/)
 })
 
 test('pre-step classifies the admitted request and writes the model effort', async () => {
@@ -2001,11 +2151,9 @@ test('阶段内新注册的工具在下一步可见，且不叠加限制', async
   await reachPlan(harness, agent)
   writePlan(harness, agent)
   await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
-  await harness.callTool(TOOL.implement, { task: 'fix it' }, agent)
-  await harness.callTool(TOOL.stage, { stage: 'verify' }, agent)
-  assert.equal(harness.visible().includes('late_tool'), false, '进入阶段时快照里没有这个工具')
+  assert.equal(harness.visible().includes('late_tool'), false, '裁剪时这个工具还没注册')
 
-  // 进入 verify 之后才注册的工具（插件热加载 / MCP 连接）。
+  // 进入 implement 之后才注册的工具（插件热加载 / MCP 连接）：裁剪中的工具表仍看不到它。
   harness.ctx.tools.register({
     name: 'late_tool',
     description: 'late',
@@ -2013,12 +2161,18 @@ test('阶段内新注册的工具在下一步可见，且不叠加限制', async
     output: { schema: { type: 'string' }, render: () => [] },
     execute: async () => '',
   })
+  assert.equal(harness.visible().includes('late_tool'), false, 'implement 的裁剪不含未列出的新工具')
   await harness.preStep(agent, [])
-  assert.equal(harness.visible().includes('late_tool'), true, '下一步重算工具表后即可见')
+  assert.equal(harness.visible().includes('late_tool'), false, '重算仍按 implement 表裁剪')
   assert.equal(harness.restrictions.length, 1, '重算不叠加限制')
+
+  await harness.callTool(TOOL.implement, { task: 'fix it' }, agent)
+  await harness.callTool(TOOL.stage, { stage: 'verify' }, agent)
+  assert.equal(harness.visible().includes('late_tool'), true, 'verify 不安装限制，新工具立即可见')
+  assert.equal(harness.restrictions.length, 0, 'verify 阶段不持有任何限制')
 })
 
-test('implement 切到 verify 时按未受限全集重建工具表', async () => {
+test('implement 裁剪工具表，切到 verify 后恢复整表', async () => {
   const harness = await createHarness({ exitCode: 0 })
   const agent = makeAgent(process.cwd(), harness)
   await created(harness, agent)
@@ -2026,18 +2180,37 @@ test('implement 切到 verify 时按未受限全集重建工具表', async () =>
   writePlan(harness, agent)
   await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
   const implementing = harness.visible()
-  assert.equal(implementing.includes('read'), false, 'implement 只剩委派集')
+  assert.deepEqual(
+    [...implementing].sort(),
+    [...IMPLEMENT_TABLE].filter(name => harness.tools.has(name)).sort(),
+    'implement 的可见集恰为 IMPLEMENT_TABLE 与已注册工具的交集',
+  )
+  for (const name of ['apply_patch', 'write', 'edit', TOOL.plan]) {
+    assert.equal(implementing.includes(name), false, `implement 表不含 ${name}`)
+  }
   assert.equal(implementing.includes(TOOL.implement), true)
 
   await harness.callTool(TOOL.implement, { task: 'fix it' }, agent)
   await harness.callTool(TOOL.stage, { stage: 'verify' }, agent)
   const verifying = harness.visible()
-  for (const name of ['read', 'grep', TOOL.verification, TOOL.verify, 'bash', 'todo_write']) {
+  for (const name of ['read', 'grep', TOOL.verification, TOOL.verify, 'bash', 'todo_write', 'apply_patch', 'write', 'edit', TOOL.implement]) {
     assert.equal(verifying.includes(name), true, `verify 表应含 ${name}`)
   }
-  for (const name of ['apply_patch', 'write', 'edit', TOOL.implement]) {
-    assert.equal(verifying.includes(name), false, `verify 表不应含 ${name}`)
+  assert.equal(harness.restrictions.length, 0, 'verify 不安装限制')
+
+  // 看得见、用不了：verify 的写类入口仍被门禁拒绝。
+  assert.equal((await harness.preExecute(agent, 'apply_patch')).kind, 'deny', 'verify 阶段仍需门禁拒绝写文件')
+
+  await harness.callTool(TOOL.verification, { kind: 'test', scope: 'package' }, agent)
+  const delivered = await harness.callTool(TOOL.stage, { stage: 'deliver' }, agent)
+  assert.equal(delivered.ok, true, '验证通过后可以进入 deliver')
+  const delivering = harness.visible()
+  for (const name of ['apply_patch', TOOL.verification, 'bash']) {
+    assert.equal(delivering.includes(name), true, `deliver 表仍看得见 ${name}`)
   }
+  assert.equal(harness.restrictions.length, 0, 'deliver 不安装限制')
+  assert.equal((await harness.preExecute(agent, 'apply_patch')).kind, 'deny', 'deliver 阶段仍需门禁拒绝写文件')
+  assert.equal((await harness.preExecute(agent, TOOL.verification)).kind, 'deny', 'deliver 阶段仍需门禁拒绝运行验证')
 })
 
 test('阶段推进被拒时用户能看到运行中断提示', async () => {

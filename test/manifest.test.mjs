@@ -127,6 +127,30 @@ test('the settings service activates from the patch row and keeps every worker r
   })
 })
 
+test('the coding preset bounds its context budget and keeps the stage state off the transcript', async () => {
+  const patch = await readPatch()
+  const coding = patch[0].insert.find((row) => row.id === 'preset-dsh-coding').config
+  const group = coding.plugins.find((row) => row.id === 'compaction')
+  assert.deepEqual(group.isolate, { compaction: true, toolResultPruner: true })
+
+  const basic = group.config.find((row) => row.id === 'compaction-basic')
+  assert.equal(basic.name, '@deepseek-ai/dsh-compaction-basic')
+  assert.equal(basic.config.auto, true, 'a multi-step turn resends the whole accumulated history on every step')
+  assert.equal(basic.config.thresholdRatio, 0.65, 'compact past two thirds of the window: fewer rewrites, larger prompt')
+  assert.equal(basic.config.maxTokens, 8192, 'the summary is a bounded handoff note')
+
+  const pruner = group.config.find((row) => row.id === 'tool-result-pruner')
+  assert.equal(pruner.name, '@deepseek-ai/dsh-compaction-tool-result-pruner')
+  assert.equal(pruner.config.thresholdChars, 4096)
+  assert.equal(pruner.config.headChars, 1200)
+  assert.equal(pruner.config.tailChars, 1000)
+  assert.ok(
+    pruner.config.headChars + pruner.config.tailChars < pruner.config.thresholdChars,
+    'the pruner rejects a config whose head plus marker plus tail cannot fit the threshold',
+  )
+  assert.ok(group.config.some((row) => row.id === 'command-compact'), 'manual /compact stays available')
+})
+
 test('the implement worker whitelist is stated in its composition', async () => {
   const patch = await readPatch()
   const preset = patch[0].insert.find((row) => row.id === 'preset-dsh-coding-implement').config

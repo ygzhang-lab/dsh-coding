@@ -15,6 +15,7 @@ import {
   levelForEffort,
   latestUserTextIn,
   mapEffort,
+  stageReasoning,
 } from '../lib/reasoning/reasoning.js'
 import {
   REASONING_PROJECTION_KEY,
@@ -72,9 +73,10 @@ function makeContext(efforts, reasoningState) {
   return {
     ctx,
     selection,
-    controller: (options = OPTIONS) => new ReasoningController(ctx, () => options, {
+    controller: (options = OPTIONS, extraHooks = {}) => new ReasoningController(ctx, () => options, {
       turnOf: () => 1,
       planOf: () => [],
+      ...extraHooks,
     }),
     agentFor: (session) => ({ session, model }),
   }
@@ -265,4 +267,94 @@ test('the reasoning projection validates its persisted value', () => {
   assert.throws(() => reasoningProjection.stateSchema.parse({ ...view, override: 'ultra' }))
   assert.throws(() => reasoningProjection.stateSchema.parse({ ...view, running: 'yes' }))
   assert.throws(() => reasoningProjection.stateSchema.parse({ ...view, turns: [{ turn: 1 }] }))
+})
+
+test('the stage policy keeps analysis and verification on the base level', () => {
+  assert.equal(stageReasoning('requirements', 'max', false).level, 'max')
+  assert.equal(stageReasoning('plan', 'high', false).level, 'high')
+  assert.equal(stageReasoning('verify', 'max', false).level, 'max')
+  assert.equal(stageReasoning(undefined, 'high', false).level, 'high', 'a caller without a stage keeps the base level')
+})
+
+test('the stage policy pins implement low and deliver beside the failed run', () => {
+  assert.equal(stageReasoning('implement', 'max', false).level, 'low', 'implementation is delegation, not reasoning')
+  assert.equal(stageReasoning('implement', 'low', false).reason, 'the implement stage runs at low')
+  assert.equal(stageReasoning('deliver', 'max', false).level, 'low', 'a normal delivery is a report')
+  assert.equal(stageReasoning('deliver', 'low', true).level, 'high', 'a blocked delivery must explain the failure')
+  assert.match(stageReasoning('deliver', 'low', true).reason, /blocked/)
+  assert.equal(stageReasoning('deliver', 'max', false).level, 'low', 'the cap never spends max')
+})
+
+test('implement and deliver override the configured level while requirements keeps it', async () => {
+  const { controller, agentFor } = makeContext(['low', 'high', 'max'])
+  const agent = agentFor({ deriveMessages: () => [user('从零搭建一个新项目')] })
+  let stage = 'requirements'
+  const pilot = controller({ ...OPTIONS, reasoning: 'max' }, { stageOf: () => stage })
+
+  const requirements = await pilot.apply(agent)
+  assert.equal(requirements.level, 'max', 'requirements follows the settings pin')
+
+  stage = 'implement'
+  assert.equal((await pilot.apply(agent)).level, 'low', 'implement runs at low even under a max pin')
+
+  stage = 'verify'
+  assert.equal((await pilot.apply(agent)).level, 'max', 'verify follows the pin again')
+
+  stage = 'deliver'
+  assert.equal((await pilot.apply(agent)).level, 'low', 'a normal delivery runs at low')
+})
+
+test('a blocked delivery escalates to high and never past it', async () => {
+  const { controller, agentFor } = makeContext(['low', 'high', 'max'])
+  const agent = agentFor({ deriveMessages: () => [user('继续交付')] })
+  let blocked = false
+  const pilot = controller({ ...OPTIONS, reasoning: 'max' }, {
+    stageOf: () => 'deliver',
+    blockedOf: () => blocked,
+  })
+
+  assert.equal((await pilot.apply(agent)).level, 'low')
+  blocked = true
+  assert.equal((await pilot.apply(agent)).level, 'high', 'a failed run reports at high, capped there')
+})
+
+test('a chat-box pick still applies in requirements but not in implement', async () => {
+  const { controller, agentFor, selection } = makeContext(['low', 'high', 'max'], {
+    override: null,
+    userEffort: 'max',
+  })
+  const agent = agentFor({ deriveMessages: () => [user('继续实现')] })
+  let stage = 'requirements'
+  const pilot = controller(OPTIONS, { stageOf: () => stage })
+
+  await pilot.apply(agent)
+  assert.equal(selection.current.reasoningEffort, 'max', 'the requirement analysis runs at the picked effort')
+
+  stage = 'implement'
+  await pilot.apply(agent)
+  assert.equal(selection.current.reasoningEffort, 'low', 'the implement stage maps its own effort and drops the pick')
+})
+
+test('a second decision in the same turn does not inherit the earlier level', async () => {
+  const { controller, agentFor } = makeContext(['low', 'high', 'max'])
+  const agent = agentFor({ deriveMessages: () => [user('修改 src/a.ts 和 src/b.ts，共享同一个 mapper')] })
+  const pilot = controller()
+
+  const first = await pilot.apply(agent, undefined, [user('修改 src/a.ts 和 src/b.ts，共享同一个 mapper')])
+  assert.equal(first.level, 'high')
+  const second = await pilot.apply(agent, undefined, [user('谢谢，继续')])
+  assert.equal(second.level, 'low', 'the level is re-derived instead of only rising inside the turn')
+})
+
+test('the reported summary names the stage policy and the level it overrode', async () => {
+  const { controller, agentFor } = makeContext(['low', 'high', 'max'])
+  const agent = agentFor({ deriveMessages: () => [user('继续实现')] })
+  const pilot = controller({ ...OPTIONS, reasoning: 'max' }, { stageOf: () => 'implement' })
+  await pilot.apply(agent)
+
+  const summary = pilot.summary(agent)
+  assert.equal(summary.level, 'low')
+  assert.equal(summary.source, 'auto')
+  assert.match(summary.reason, /implement stage runs at low/)
+  assert.match(summary.reason, /base max/, 'an overridden pin is still named')
 })
