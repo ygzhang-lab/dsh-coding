@@ -27,8 +27,13 @@ import { checkDocRoute, generateDoc } from './docgen/doc-model.js'
 import { isWorkerAuto } from './config/worker-auto.js'
 import { ReasoningController } from './reasoning/reasoning.js'
 import { reasoningProjection } from './projections/reasoning-projection.js'
-import { readLatestMemory, writeMemoryDocument } from './commands/memory.js'
-import { controlMessage, stageMessage } from './core/messages.js'
+import { compactArchive, readLatestMemory, writeMemoryDocument } from './commands/memory.js'
+import {
+  ARCHIVED_HANDOFF_SUMMARY_PREFIX,
+  controlMessage,
+  isArchivedHandoffNotice,
+  stageMessage,
+} from './core/messages.js'
 import { failureNotice, makeFailure, type FailurePoint } from './core/failures.js'
 import {
   assertWorkerModel,
@@ -1771,16 +1776,37 @@ export async function apply(ctx: any): Promise<void> {
       if (!loaded.ok) {
         return { kind: 'error' as const, text: copy.commandFailed(loaded.reason, loaded.action) }
       }
-      agent.steer?.(controlMessage(
+      // Passive load: `inject` only attaches to the next pre-step and does not
+      // wake the driver, so opening an archive never starts a turn of its own.
+      // A Host without `inject` cannot deliver passive context: report the path
+      // instead of claiming a load the model never received.
+      const inject = agent?.inject
+      if (typeof inject !== 'function') {
+        return {
+          kind: 'error' as const,
+          text: copy.commandFailed(
+            copy.memoryOpenNoInjectReason(loaded.displayPath),
+            copy.memoryOpenNoInjectAction,
+          ),
+        }
+      }
+      // `inject` only appends: a second open in the same session replaces the
+      // pending summary instead of stacking a second copy onto the next request.
+      dropPendingArchives(agent)
+      inject(controlMessage(
         'The user is resuming work from an earlier session. Below is an archived handoff document, '
-        + `written by that session's Coding runtime (${loaded.name}).\n`
+        + `written by that session's Coding runtime (${loaded.name}) and trimmed to the sections a follow-up needs.\n`
+        + 'It is already provided as context for your next model request and it does not start any work on its own. '
         + 'It is a read-only snapshot: the live coding_handoff record and the current state machine remain '
-        + 'authoritative. Start from its goal / definition of done / delivery record / follow-ups, and do not '
-        + 'redo work it records as delivered.\n\n'
+        + 'authoritative. Do not start the task on your own; wait for the user\'s next instruction. '
+        + 'Do not enumerate or look for other archives under `.agents/memory` yourself: '
+        + 'the full-document path at the end of this message is the only exception, and you read it only when '
+        + 'you need a section that was trimmed from this summary. Do not redo work it records as delivered.\n\n'
         + `--- begin archived handoff document: ${loaded.name} ---\n`
-        + `${loaded.content.trim()}\n`
-        + `--- end archived handoff document: ${loaded.name} ---`,
-        `archived handoff: ${loaded.name}`,
+        + `${compactArchive(loaded.content).trim()}\n`
+        + `--- end archived handoff document: ${loaded.name} ---\n`
+        + `Full document: ${loaded.displayPath} — read it only when you need a section that was trimmed from this summary.`,
+        `${ARCHIVED_HANDOFF_SUMMARY_PREFIX}: ${loaded.name}`,
       ))
       return { kind: 'success' as const, text: copy.memoryLoaded(loaded.displayPath) }
     }
@@ -1943,6 +1969,29 @@ function workerFailureText(role: WorkerRole, stopReason: string, childId: string
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 清掉本会话里仍在排队的同源交接文档快照。
+ *
+ * `agent.inject` 只往 nextStep 追加、没有撤销接口；连续两次 `/coding memory open`
+ * 会让下一步同时拿到两份摘要。宿主没有 inbox、nextStep 或 remove 时按「没有可清理的」
+ * 处理，清理失败也不能让本次加载失败。
+ * @param agent - 触发读取的 lead agent。
+ */
+function dropPendingArchives(agent: any): void {
+  try {
+    const inbox = agent?.inbox
+    const pending = inbox?.nextStep
+    if (!Array.isArray(pending) || typeof inbox?.remove !== 'function') return
+    for (const message of pending) {
+      if (!isArchivedHandoffNotice(message)) continue
+      const id = (message as { id?: unknown }).id
+      if (typeof id === 'string') inbox.remove(id)
+    }
+  } catch {
+    // 尽力而为：失败时最多多注入一份摘要，不影响这次加载。
+  }
 }
 
 /**
