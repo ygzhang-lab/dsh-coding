@@ -141,25 +141,43 @@ const VERIFY_REPORT_SCHEMA = {
   },
 } as const
 
-/** Structured report the planner worker must return. */
+/**
+ * Structured report the planner worker must return.
+ *
+ * 只能使用宿主 enforced subset 内的关键字（`type` / `oneOf` / `properties` /
+ * `required` / `additionalProperties` / `items` / `enum` / `const` 与注解
+ * `description` / `title` / `default` / `examples`）：派发时宿主会对
+ * `outputSchema` 调 `assertObjectJsonSchema`，其余关键字（例如 `maxLength`）
+ * 抛 `JsonSchemaError`，整次派发失败。所以「summary 最多 300 字符」只写在
+ * description 与提示词里，长度兜底靠进 checkpoint 前的 600 字符截断。
+ */
 const PLANNER_REPORT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['ok', 'summary', 'tasks'],
   properties: {
-    ok: { type: 'boolean' },
-    summary: { type: 'string' },
+    ok: { type: 'boolean', description: 'true when the plan is complete.' },
+    summary: {
+      type: 'string',
+      description: 'At most two sentences (300 characters). Put the detailed analysis in your plain-text '
+        + 'message instead: this string must stay short to stay valid JSON.',
+    },
     tasks: {
       type: 'array',
+      description: 'One single-purpose task per object, in dependency order.',
       items: {
         type: 'object',
         additionalProperties: false,
         required: ['goal', 'acceptance'],
         properties: {
-          goal: { type: 'string' },
-          files: { type: 'array', items: { type: 'string' } },
-          acceptance: { type: 'string' },
-          avoid: { type: 'string' },
+          goal: { type: 'string', description: 'One sentence: what changes.' },
+          files: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Repository-relative paths in scope.',
+          },
+          acceptance: { type: 'string', description: 'One check that proves the task is done.' },
+          avoid: { type: 'string', description: 'What the task must not touch, in one sentence.' },
         },
       },
     },
@@ -346,6 +364,8 @@ function plannerPrompt(task: string, state: CodingState): string {
     '- Explore the workspace first: read AGENTS.md, the README, the package manifests, and the files the requirement touches. Use read, glob, grep, and web.',
     '- Then analyse the requirement against what the workspace actually contains.',
     '- State in `summary` what the user actually asked for, what the workspace currently contains, and why the tasks are ordered this way.',
+    '- Keep the report strings short and plain: `summary` is one or two sentences (300 characters at most), and the detailed analysis belongs in your plain-text message, before the final tool call.',
+    '- The final call is JSON: every double quote inside a string must be escaped (\\"), so prefer quoting with 「」or \' instead; no code blocks and no raw newlines inside strings, and paths belong in `files`, not in prose.',
     '- For every task give `goal` (what changes), `files` (the exact paths in scope), `acceptance` (an observable check that proves it is done), and `avoid` (what it must not touch). One coherent change per task, so an implement worker can finish it from that text alone.',
     '- Produce single-purpose sub-tasks: each task does exactly one thing (one file or one coherent unit), is imperative, and is verifiable. Never bundle unrelated work into one task.',
     '- Order the tasks so each later task depends only on earlier ones.',
@@ -1368,15 +1388,26 @@ export async function apply(ctx: any): Promise<void> {
     const report = asWorkerReport(result?.structured)
     const stopReason = String(result?.stopReason ?? 'error')
     const ok = stopReason === 'completed' && report?.ok === true
+    // 报告摘要优先；报告缺失或摘要为空时按 stopReason 给出能确认的事实与
+    // 下一步（spawn 子代理不返回 diagnostic），并附上 worker 的原始正文——
+    // completed 却没有调用 structured_output 的会话，正文是唯一线索。
+    const reportSummary = report?.summary.trim() ?? ''
+    const output = outputText(result)
+    const summaryText = reportSummary === ''
+      ? ok
+        ? ''
+        : [workerFailureText(role, stopReason, String(started.childId)), output]
+          .filter((part): part is string => part !== undefined && part !== '')
+          .join('\n\n')
+      : report?.summary ?? ''
     state.worker = {
       role,
       status: ok ? 'completed' : 'failed',
       childId: started.childId,
       startedAt,
       finishedAt: Date.now(),
-      ...report === undefined
-        ? { summary: outputText(result) ?? `worker ended with ${stopReason}` }
-        : { summary: report.summary, ...report.files.length === 0 ? {} : { files: report.files } },
+      summary: summaryText.slice(0, WORKER_FAILURE_LIMIT),
+      ...report === undefined || report.files.length === 0 ? {} : { files: report.files },
     }
     state.updatedAt = Date.now()
     if (role === 'plan') {
@@ -1452,7 +1483,7 @@ export async function apply(ctx: any): Promise<void> {
         worker: role,
         childId: started.childId,
         stopReason,
-        summary: report?.summary ?? outputText(result) ?? '',
+        summary: summaryText,
         tasks: report?.tasks ?? [],
         checkpoint: checkpointOf(state),
       }
@@ -1462,12 +1493,12 @@ export async function apply(ctx: any): Promise<void> {
       worker: role,
       childId: started.childId,
       stopReason,
-      summary: report?.summary ?? outputText(result) ?? '',
+      summary: summaryText,
       files: report?.files ?? [],
       findings: report?.findings ?? [],
       failedTests: report?.failedTests ?? [],
       notes: report?.notes ?? '',
-      output: ok ? '' : outputText(result) ?? '',
+      output: !ok && reportSummary !== '' ? output ?? '' : '',
       checkpoint: checkpointOf(state),
     }
   }
@@ -1867,6 +1898,47 @@ function outputText(result: any): string | undefined {
     .join('\n')
     .trim()
   return text === '' ? undefined : text.slice(0, 4000)
+}
+
+/** worker 失败原因的字符上限：该文本会随 checkpoint 持久化。 */
+const WORKER_FAILURE_LIMIT = 600
+
+/**
+ * worker 未返回报告时给 lead 的下一步。spawn 后端只回 `{ output, structured, stopReason }`，
+ * 没有 diagnostic，所以这里只描述能确认的事实，按 stopReason 分类给出动作。
+ * @param role - 结束的 worker 角色。
+ * @param stopReason - 子会话结束原因。
+ * @returns 一句可执行的动作。
+ */
+function workerNextStep(role: WorkerRole, stopReason: string): string {
+  if (stopReason === 'aborted') {
+    return 'The dispatch was cancelled before it reported; re-dispatch the same task.'
+  }
+  if (stopReason === 'max-tokens') {
+    return 'The worker hit its token ceiling; split the task into smaller briefs and re-dispatch.'
+  }
+  if (stopReason === 'refusal') {
+    return 'The worker declined the task; restate it as engineering work, then re-dispatch.'
+  }
+  if (stopReason === 'completed') {
+    return 'The worker finished without calling structured_output; re-dispatch with a tighter brief naming the report fields.'
+  }
+  return 'The worker\'s turn ended with an error before it returned a report; check its session for the cause, then re-dispatch'
+    + (role === 'plan'
+      ? ' (a failed planner dispatch already opened the implement gate).'
+      : ' with a narrower brief.')
+}
+
+/**
+ * 派发未返回报告时的原因文本：角色、stopReason、子会话 id 与下一步。
+ * @param role - 结束的 worker 角色。
+ * @param stopReason - 子会话结束原因。
+ * @param childId - 子会话 id，供用户回查。
+ * @returns 按 {@link WORKER_FAILURE_LIMIT} 截断后的文本。
+ */
+function workerFailureText(role: WorkerRole, stopReason: string, childId: string): string {
+  return (`the ${role} worker ended without a report (stopReason: ${stopReason}); `
+    + `child session ${childId}. ${workerNextStep(role, stopReason)}`).slice(0, WORKER_FAILURE_LIMIT)
 }
 
 function messageOf(error: unknown): string {
