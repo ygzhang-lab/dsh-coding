@@ -51,8 +51,12 @@ export const STAGE_CONTRACT: Readonly<Record<CodingStage, string>> = {
     '- Note the project state that matters to this request: entry points, existing patterns, the package '
       + 'manager, and the narrowest check that will prove the work.',
     '- Use `read`, `grep`, and `glob`; one inspection command is fine. Do not edit, plan, or verify yet.',
-    '- Reopening an earlier task? Read the archived handoff first with `/coding memory open [keyword]`: '
-      + 'it is a snapshot of an earlier session, while the live handoff and the state machine stay authoritative.',
+    '- This context may already carry an archived handoff snapshot (a passive load such as `/coding memory open`): '
+      + 'do not enumerate or look for other archives under `.agents/memory` yourself — the full-document path at '
+      + 'the end of that snapshot is the only exception, and you read it only when a section was trimmed from it. '
+      + 'It is a snapshot of an earlier session, while the live handoff and the state machine stay authoritative. '
+      + 'If no snapshot is present, ask the user to run `/coding memory open [keyword]` first instead of guessing '
+      + 'what the previous round did.',
     '- Record the handoff with `coding_handoff({ goal, constraints, acceptance })` before advancing: codex '
       + 'cannot enter plan without a goal, and the planner only sees this text.',
     '- The handoff is the only thing the later stages keep: put the reading you chose in `decisions`, what is '
@@ -146,8 +150,9 @@ export const STAGE_CONTRACT: Readonly<Record<CodingStage, string>> = {
       + 'verification evidence (command and result), and residual risk.',
     '- Report against the record: the goal requirements named, the boundary plan set, and the acceptance verify '
       + 'cited — say which acceptance has evidence and which does not.',
-    '- Close the round: tell the user to start a new session for the next task, and offer the handoff '
-      + 'document (`/coding memory`, also a button on the turn card) so that session can pick up the record.',
+    '- Close the round: tell the user to start a new session for the next task in a new direction, and write the handoff '
+      + 'document before finishing (`/coding memory`, also a button on the turn card). The next session takes '
+      + 'the record over with `/coding memory open`; plain `/coding memory` there has nothing to archive.',
     '- If the last check failed and the retry budget is exhausted, this is a BLOCKED delivery: state the '
       + 'failing check, command, exit code, and last error; never claim success.',
     '- Do not dump diffs, logs, or large files; refer to paths. No step-by-step narration.',
