@@ -2247,3 +2247,220 @@ test('阶段推进被拒时用户能看到运行中断提示', async () => {
   const cleared = await harness.callTool(TOOL.stage, {}, agent)
   assert.equal(cleared.checkpoint.failure, undefined)
 })
+
+test('a worker that ends without a report names the stop reason and the child session', async () => {
+  const harness = await createHarness()
+  harness.ctx.subagents.startActivation = async (spec) => {
+    harness.activations.push(spec)
+    return {
+      childId: 'child-42',
+      name: 'lead/worker',
+      messageId: 'm1',
+      result: Promise.resolve({ stopReason: 'error', output: [] }),
+      dispose: async () => {},
+    }
+  }
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+
+  const result = await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+  assert.equal(result.ok, false)
+  assert.match(result.summary, /the plan worker ended without a report \(stopReason: error\)/u)
+  assert.match(result.summary, /child session child-42/u)
+  assert.match(result.summary, /re-dispatch/u)
+  assert.equal(result.checkpoint.worker.status, 'failed')
+  assert.match(result.checkpoint.worker.summary, /stopReason: error/u)
+  assert.ok(result.checkpoint.worker.summary.length <= 600, 'worker 记录受 checkpoint 预算约束')
+
+  const rendered = harness.tools.get(TOOL.plan).output.render({}, result)[0].text
+  assert.match(rendered, /plan worker did not complete \(error\): the plan worker ended without a report/u)
+
+  // 用户看到的是同一条原因，不再是空的 worker 失败。
+  const noticed = await harness.preStep(agent)
+  const notice = noticed.messages.map((message) => message.content[0].text).join('\n')
+  assert.match(notice, /ended without a report/u)
+})
+
+test('every stop reason without a report maps to its own next step', async () => {
+  const cases = [
+    ['aborted', /cancelled before it reported/u],
+    ['max-tokens', /token ceiling/u],
+    ['refusal', /declined the task/u],
+    ['completed', /without calling structured_output/u],
+  ]
+  for (const [stopReason, nextStep] of cases) {
+    const harness = await createHarness()
+    harness.ctx.subagents.startActivation = async (spec) => {
+      harness.activations.push(spec)
+      return {
+        childId: 'child-7',
+        name: 'lead/worker',
+        messageId: 'm1',
+        result: Promise.resolve({ stopReason, output: [] }),
+        dispose: async () => {},
+      }
+    }
+    const agent = makeAgent(process.cwd(), harness)
+    await created(harness, agent)
+    await reachPlan(harness, agent)
+    const result = await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+    assert.equal(result.ok, false, stopReason)
+    assert.match(result.summary, new RegExp(`stopReason: ${stopReason}`), stopReason)
+    assert.match(result.summary, nextStep, stopReason)
+  }
+})
+
+test('a worker report that says it failed keeps its own summary', async () => {
+  const harness = await createHarness()
+  harness.ctx.subagents.startActivation = async (spec) => {
+    harness.activations.push(spec)
+    return {
+      childId: 'child-9',
+      name: 'lead/worker',
+      messageId: 'm1',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [],
+        structured: { ok: false, summary: 'cannot plan: the workspace has no package manifest', tasks: [] },
+      }),
+      dispose: async () => {},
+    }
+  }
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+
+  const result = await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+  assert.equal(result.ok, false)
+  assert.equal(result.summary, 'cannot plan: the workspace has no package manifest')
+  assert.doesNotMatch(result.summary, /ended without a report/u)
+  assert.equal(result.checkpoint.worker.summary, 'cannot plan: the workspace has no package manifest')
+})
+
+test('the planner report schema and prompt constrain the report strings', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+  await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+
+  const spec = harness.activations.at(-1)
+  assert.equal(spec.outputSchema.type, 'object')
+  assert.match(spec.outputSchema.properties.summary.description, /two sentences/u)
+  assert.match(spec.outputSchema.properties.tasks.items.properties.goal.description, /One sentence/u)
+  // 只加了注解：受校验的形状没有变化。
+  assert.deepEqual(spec.outputSchema.required, ['ok', 'summary', 'tasks'])
+  assert.equal(spec.outputSchema.additionalProperties, false)
+
+  // 宿主的 outputSchema 校验只接受 JSON Schema 子集（dsh-tools 的
+  // assertObjectJsonSchema）：多一个 maxLength 之类的关键字就会让整次派发
+  // 抛 JsonSchemaError，所以把下发的 schema 钉在这个子集内。
+  const allowedSchemaKeywords = new Set([
+    'type', 'oneOf', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const',
+    'description', 'title', 'default', 'examples',
+  ])
+  const walkSchema = (node, path) => {
+    for (const key of Object.keys(node)) {
+      assert.ok(allowedSchemaKeywords.has(key), `${path}.${key} 不在宿主的 JSON Schema 子集内`)
+    }
+    for (const [name, child] of Object.entries(node.properties ?? {})) walkSchema(child, `${path}.properties.${name}`)
+    if (node.items !== undefined) walkSchema(node.items, `${path}.items`)
+    for (const [index, child] of (node.oneOf ?? []).entries()) walkSchema(child, `${path}.oneOf[${index}]`)
+  }
+  walkSchema(spec.outputSchema, 'outputSchema')
+
+  const prompt = spec.prompt[0].text
+  assert.match(prompt, /plain-text message/u)
+  assert.match(prompt, /escaped/u)
+  assert.match(prompt, /300 characters/u)
+})
+
+test('a completed worker that only wrote prose still names the missing report', async () => {
+  const harness = await createHarness()
+  harness.ctx.subagents.startActivation = async (spec) => {
+    harness.activations.push(spec)
+    return {
+      childId: 'child-51',
+      name: 'lead/worker',
+      messageId: 'm1',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [{ type: 'text', text: 'I read the files and could not plan.' }],
+      }),
+      dispose: async () => {},
+    }
+  }
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+
+  const result = await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+  assert.equal(result.ok, false)
+  assert.match(result.summary, /ended without a report \(stopReason: completed\)/u)
+  assert.match(result.summary, /without calling structured_output/u)
+  assert.match(result.summary, /child session child-51/u)
+  assert.match(result.summary, /I read the files and could not plan\./u)
+  assert.match(result.checkpoint.worker.summary, /ended without a report/u)
+  assert.ok(result.checkpoint.worker.summary.length <= 600)
+
+  const rendered = harness.tools.get(TOOL.plan).output.render({}, result)[0].text
+  assert.match(rendered, /did not complete \(completed\)/u)
+  assert.match(rendered, /ended without a report/u)
+  assert.match(rendered, /I read the files/u)
+})
+
+test('an empty report summary falls back to the stop reason', async () => {
+  const harness = await createHarness()
+  harness.ctx.subagents.startActivation = async (spec) => {
+    harness.activations.push(spec)
+    return {
+      childId: 'child-52',
+      name: 'lead/worker',
+      messageId: 'm1',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [],
+        structured: { ok: false, summary: '', tasks: [] },
+      }),
+      dispose: async () => {},
+    }
+  }
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+
+  const result = await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+  assert.equal(result.ok, false)
+  assert.match(result.summary, /ended without a report \(stopReason: completed\)/u)
+  assert.match(result.summary, /child session child-52/u)
+  assert.notEqual(result.summary.trim(), '')
+  assert.notEqual(result.checkpoint.worker.summary.trim(), '')
+})
+
+test('a reported summary is capped before it enters the checkpoint', async () => {
+  const long = 'x'.repeat(900)
+  const harness = await createHarness()
+  harness.ctx.subagents.startActivation = async (spec) => {
+    harness.activations.push(spec)
+    return {
+      childId: 'child-53',
+      name: 'lead/worker',
+      messageId: 'm1',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [],
+        structured: { ok: true, summary: long, tasks: [] },
+      }),
+      dispose: async () => {},
+    }
+  }
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+
+  const result = await harness.callTool(TOOL.plan, { task: 'plan it' }, agent)
+  assert.equal(result.ok, true)
+  assert.equal(result.summary, long)
+  assert.equal(result.checkpoint.worker.summary.length, 600)
+})
