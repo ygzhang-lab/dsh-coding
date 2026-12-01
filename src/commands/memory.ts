@@ -29,6 +29,22 @@ export const MEMORY_DIR = join('.agents', 'memory')
 /** 文件名里标题部分的最大字符数（按码点计，避免切出半个代理对）。 */
 export const MEMORY_TITLE_LIMIT = 40
 
+/** 交接文档里算「有记录」的二级标题；只有表头与「下一轮怎么接」的快照不算记录。 */
+const ARCHIVE_HEADINGS = new Set([
+  '目标', '约束', '验收标准', '交付记录', '后续跟进', '决策', '发现', '待答问题',
+  '任务清单', '交接任务（planner）', '改动文件', '未并表的改动路径', '验证',
+].map(title => `## ${title}`))
+
+/**
+ * 被动加载时保留的二级标题：接手一轮所需的最小集合。
+ *
+ * 「改动文件」与「未并表的改动路径」是同一件事的两半：前者来自 `handoff.changes`，
+ * 后者是 worker 报过但没并进 changes 的文件。少一半，接手方看到的改动文件就不完整。
+ */
+const COMPACT_HEADINGS = new Set([
+  '目标', '验收标准', '交付记录', '后续跟进', '待答问题', '改动文件', '未并表的改动路径',
+].map(title => `## ${title}`))
+
 /** 交接文档的输入：只取状态机与 handoff 的有界数据，不含 I/O 与对话正文。 */
 export interface MemoryInput {
   readonly sessionId: string
@@ -168,6 +184,7 @@ export function composeMemoryDocument(input: MemoryInput): string {
  * 写盘只走注入的 fs 服务：`resolve` 解析 `.agents/memory` 下的目标，`writeText` 以
  * `createIfAbsent` 语义写入，因此重复点击生成新文件而不覆盖旧文档；目录缺失由 Host 的
  * 原子写入自动创建。任何一步抛错都收成 `{ ok:false, … }` 收据，绝不外泄异常。
+ * 本会话没有任何可归档记录时返回 `{ ok:false, … }` 且不写盘。
  * @param ctx - 插件作用域。
  * @param agent - 触发写入的 lead agent（`agent.ctx` 的作用域优先级更高）。
  * @param state - 本轮结束时的状态机快照。
@@ -198,6 +215,14 @@ export async function writeMemoryDocument(
         ok: false,
         reason: copy.memoryMissingCwd,
         action: copy.memoryMissingCwdAction,
+      }
+    }
+
+    if (!hasArchivableRecord(state)) {
+      return {
+        ok: false,
+        reason: copy.memoryNothingToArchive,
+        action: copy.memoryNothingToArchiveAction,
       }
     }
 
@@ -250,10 +275,12 @@ export async function writeMemoryDocument(
  * 读取最新一篇交接文档，供 `/coding memory open [关键词]` 在新会话里接手。
  *
  * 只走注入的 fs 服务：`resolve` 解析 `.agents/memory`，`listDir` 列出目录项，`readText`
- * 读出正文。只认文件名形如 `<UTC YYYYMMDD-HHmmss>-<标题>.md` 的普通文件，按名字降序取
- * 第一条（时间戳在前，名字序即时间序）；给了关键词时只保留文件名含该词（不区分大小写）的
- * 条目。目录不存在（首次使用）按空存档处理，不当成文件系统故障。任何一步抛错都收成
- * `{ ok:false, … }` 收据，绝不外泄异常。
+ * 读出正文。只认文件名形如 `<UTC YYYYMMDD-HHmmss>-<标题>.md` 的普通文件，按名字降序逐个
+ * 读取、跳过没有记录章节的空快照，取第一篇有内容的（时间戳在前，名字序即时间序）；给了
+ * 关键词时只保留文件名含该词（不区分大小写）的条目。单个候选读不出来（被锁、权限、编码
+ * 错误）时跳过，继续找更早的一篇；但如果最后一条记录也没取到、过程中又有候选读不出来，
+ * 仍报读盘失败——不能把读不到的坏文件当成空存档。目录不存在（首次使用）按空存档处理，
+ * 不当成文件系统故障。任何一步抛错都收成 `{ ok:false, … }` 收据，绝不外泄异常。
  * @param ctx - 插件作用域。
  * @param agent - 触发读取的 lead agent（`agent.ctx` 的作用域优先级更高）。
  * @param options - 文件名关键词（可选）、取消信号与文案语言（缺省英文）。
@@ -303,19 +330,37 @@ export async function readLatestMemory(
       docs.push({ name, target: entry.target })
     }
     docs.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
-    const latest = docs[0]
-    if (latest === undefined) {
-      return emptyArchive(copy, keyword)
+    // 空会话写出的快照只有表头与「下一轮怎么接」：跳过它们，免得挡住更早的真实交接文档。
+    // 单个候选读盘失败也跳过（坏文件不该挡住整个归档）；一条记录都没取到且有过读盘失败时
+    // 仍报读盘失败，避免把读不到的文档当成空存档。
+    let readError: string | undefined
+    for (const doc of docs) {
+      let content: string
+      try {
+        content = await fs.readText(doc.target, signal)
+      } catch (error) {
+        if (readError === undefined) {
+          readError = (error instanceof Error ? error.message : String(error)).trim()
+        }
+        continue
+      }
+      if (!hasArchiveRecord(content)) continue
+      const shown = doc.target?.displayPath
+      return {
+        ok: true,
+        name: doc.name,
+        displayPath: typeof shown === 'string' && shown !== '' ? shown : join(MEMORY_DIR, doc.name),
+        content,
+      }
     }
-
-    const content = await fs.readText(latest.target, signal)
-    const shown = latest.target?.displayPath
-    return {
-      ok: true,
-      name: latest.name,
-      displayPath: typeof shown === 'string' && shown !== '' ? shown : join(MEMORY_DIR, latest.name),
-      content,
+    if (readError !== undefined) {
+      return {
+        ok: false,
+        reason: (readError === '' ? 'unknown error' : readError).slice(0, 600),
+        action: copy.memoryReadFailedAction,
+      }
     }
+    return emptyArchive(copy, keyword)
   } catch (error) {
     const raw = (error instanceof Error ? error.message : String(error)).trim()
     return {
@@ -324,6 +369,44 @@ export async function readLatestMemory(
       action: copy.memoryReadFailedAction,
     }
   }
+}
+
+/**
+ * 把交接文档裁剪成被动加载用的正文。
+ *
+ * `/coding memory open` 注入的是「接手一轮需要什么」，而不是整篇存档：交付记录有
+ * 7–12K token，其中大半是验证输出、阶段轨迹与任务清单，新会话并不需要它们。这里只保留
+ * 七节——目标、验收标准、交付记录、后续跟进、待答问题、改动文件、未并表的改动路径——
+ * 它们是判断「上一轮做完了什么、还剩什么、动了哪些文件」的最小集合。其中「改动文件」与
+ * 「未并表的改动路径」同组：前者来自 `handoff.changes`，后者是 worker 报过但没并进 changes
+ * 的文件，少一半接手方看到的改动文件就不完整。被裁掉的章节可以按注入正文里给出的全文路径
+ * 回读，所以不会丢信息。
+ *
+ * 规则：文档头（第一个 `## ` 标题之前的全部行，含会话/时间/工作目录/模式阶段/轮次/状态）
+ * 原样保留；每节从它的 `## ` 行开始到下一个 `## ` 行之前整块原样保留，因此章节顺序与原文
+ * 一致、节内空行与列表标记不变。七节一个都没有（或全文没有 `## ` 标题）时原样返回整篇
+ * 正文——这种文档本来就没几行，裁剪只会让接手方少看到东西。
+ * @param content - 完整交接文档正文。
+ * @returns 保留文档头与七节的正文；无可保留章节时原样返回。
+ */
+export function compactArchive(content: string): string {
+  const lines = content.split('\n')
+  const kept: string[] = []
+  let headEnd = -1
+  let index = 0
+  while (index < lines.length) {
+    if (!lines[index].startsWith('## ')) {
+      index += 1
+      continue
+    }
+    if (headEnd < 0) headEnd = index
+    let end = index + 1
+    while (end < lines.length && !lines[end].startsWith('## ')) end += 1
+    if (COMPACT_HEADINGS.has(lines[index].trim())) kept.push(...lines.slice(index, end))
+    index = end
+  }
+  if (kept.length === 0) return content
+  return [...lines.slice(0, headEnd), ...kept].join('\n')
 }
 
 /** 空存档收据：目录不存在与目录里没有合格文档对外是同一件事。 */
@@ -402,6 +485,33 @@ function isoStamp(at: number): string {
 /** 把一个值修剪成单段文本；非字符串与空白读作空串。 */
 function textOf(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * 本轮是否有可归档的记录：交接记录、验证结果、改动文件与任务清单任一存在即为真。
+ * 纯阶段切换（transitions）不算记录——空会话写出的只有表头的快照会挡住更早的真实交接文档。
+ */
+function hasArchivableRecord(state: CodingState): boolean {
+  const handoff = state.handoff
+  if (handoff !== undefined) {
+    if (textOf(handoff.goal) !== '' || textOf(handoff.delivered) !== '') return true
+    const lists = [
+      handoff.constraints, handoff.acceptance, handoff.findings, handoff.decisions,
+      handoff.open, handoff.followUps, handoff.tasks, handoff.changes,
+    ]
+    if (lists.some(list => list.length > 0)) return true
+  }
+  if (state.verification !== undefined) return true
+  if (state.files.size > 0) return true
+  return (state.plan?.items ?? []).some(item => textOf(item.content) !== '')
+}
+
+/** 文档正文里是否有任一记录章节；空快照返回 false。 */
+function hasArchiveRecord(content: string): boolean {
+  for (const line of content.split('\n')) {
+    if (ARCHIVE_HEADINGS.has(line.trim())) return true
+  }
+  return false
 }
 
 /** 一组列表项：修剪、去空、去重（保序）。 */

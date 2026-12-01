@@ -50,6 +50,9 @@ export interface CommandText {
   /** memory：会话没有 cwd。 */
   readonly memoryMissingCwd: string
   readonly memoryMissingCwdAction: string
+  /** memory：本会话没有可归档的记录。 */
+  readonly memoryNothingToArchive: string
+  readonly memoryNothingToArchiveAction: string
   /** memory：目录里没有合格文档。 */
   readonly memoryEmptyArchive: string
   readonly memoryEmptyArchiveAction: string
@@ -63,6 +66,10 @@ export interface CommandText {
   readonly memoryMissingFsReadAction: string
   /** memory open：会话没有 cwd 时的处理办法。 */
   readonly memoryMissingCwdReadAction: string
+  /** memory open：宿主不支持被动加载（缺少 agent.inject）。 */
+  memoryOpenNoInjectReason(path: string): string
+  /** memory open：宿主不支持被动加载时的处理办法。 */
+  readonly memoryOpenNoInjectAction: string
 }
 
 /** input hint 只描述语法，两种语言共用一行。 */
@@ -97,6 +104,9 @@ const TABLE: Record<PromptLanguage, CommandText> = {
     memoryMissingFsAction: '把 Coding 预设挂到提供文件系统服务的 DSH 宿主上，再重试 /coding memory',
     memoryMissingCwd: '本会话没有工作目录',
     memoryMissingCwdAction: '为本会话设置工作目录，再重试 /coding memory',
+    memoryNothingToArchive: '本会话还没有可归档的任务记录',
+    memoryNothingToArchiveAction: '若要在新会话里接手上一轮记录，用 /coding memory open；'
+      + '本会话有了目标、交付或验证记录后再执行 /coding memory',
     memoryEmptyArchive: '`.agents/memory` 下还没有交接文档',
     memoryEmptyArchiveAction: '先用 /coding memory 写一篇，或去掉关键词重试 /coding memory open',
     memoryNoMatch: keyword => `没有匹配 "${keyword}" 的交接文档`,
@@ -104,6 +114,10 @@ const TABLE: Record<PromptLanguage, CommandText> = {
     memoryReadFailedAction: '修复报告的文件系统问题，再重试 /coding memory open',
     memoryMissingFsReadAction: '把 Coding 预设挂到提供文件系统服务的 DSH 宿主上，再重试 /coding memory open',
     memoryMissingCwdReadAction: '为本会话设置工作目录，再重试 /coding memory open',
+    memoryOpenNoInjectReason: path => `当前宿主不支持被动加载交接文档（缺少 agent.inject）；`
+      + `这篇文档在 ${path}，可以直接打开它`,
+    memoryOpenNoInjectAction: '在提供 agent.inject 的 DSH 宿主上重试 /coding memory open，'
+      + '或直接打开上面给出的文档',
   },
   en: {
     description: 'Show or set this session\'s Coding mode or stage: /coding <auto|consult|review|codex>, '
@@ -132,6 +146,9 @@ const TABLE: Record<PromptLanguage, CommandText> = {
       + 'then retry /coding memory',
     memoryMissingCwd: 'the session has no working directory',
     memoryMissingCwdAction: 'set a working directory for this session, then retry /coding memory',
+    memoryNothingToArchive: 'this session has no archivable record yet',
+    memoryNothingToArchiveAction: 'to pick up an earlier round in a new session, use /coding memory open; '
+      + 'run /coding memory once this session records a goal, delivery, or verification',
     memoryEmptyArchive: 'no handoff document under .agents/memory',
     memoryEmptyArchiveAction: 'write one with /coding memory first, '
       + 'or retry /coding memory open without a keyword',
@@ -141,6 +158,10 @@ const TABLE: Record<PromptLanguage, CommandText> = {
     memoryMissingFsReadAction: 'keep the Coding preset mounted in a DSH host that provides the filesystem '
       + 'service, then retry /coding memory open',
     memoryMissingCwdReadAction: 'set a working directory for this session, then retry /coding memory open',
+    memoryOpenNoInjectReason: path => 'this Host cannot passively load a handoff document (agent.inject is '
+      + `missing); the document is at ${path}, so you can open it yourself`,
+    memoryOpenNoInjectAction: 'retry /coding memory open on a DSH host that provides agent.inject, '
+      + 'or open the document above yourself',
   },
 }
 
