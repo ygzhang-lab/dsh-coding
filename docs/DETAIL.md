@@ -265,17 +265,21 @@ worker 派发带 `agentOptions.reasoningEffort`：implement worker 固定 low；
 
 写入路径：`/coding memory` → `src/commands/memory.ts` 的 `writeMemoryDocument` → 从 `agent.ctx` / 插件 `ctx` 取 `fs` 服务 → `fs.resolve('.agents/memory/<文件名>', { cwd, signal })` 得到 `{ targetKey, displayPath }` → `fs.writeText(target, content, { kind: 'createIfAbsent' }, signal, policy)`。DSH 的写入实现会 `mkdir(dirname, { recursive: true })`，所以 `.agents/memory` 不存在时自动创建。命令处理器是 async：结果以 `command/done` 的 `{kind, text}` 持久记录，成功收据是 `handoff document written: <displayPath> (session <sessionId>)`。
 
+空记录守卫：拿到 `fs` 服务、确认会话 cwd 之后、组装文档之前，先判定本会话有没有可归档记录——`handoff` 的 `goal` / `delivered` 非空，或 `constraints` / `acceptance` / `findings` / `decisions` / `open` / `followUps` / `tasks` / `changes` 任一非空，或 `plan` 有条目，或 `files` 非空，或 `verification` 已定义。纯阶段轨迹（`transitions`）不算记录。命中「没有记录」时不组装、不写盘，直接返回 `{ ok: false, reason, action }`，一个文件都不写，收据提示改走 `/coding memory open` 接手上一轮文档（中文原因：本会话还没有可归档的任务记录；文案在 `src/commands/command-text.ts`）。
+
 文件名：`memoryFileName(title, at)` 把 UTC 时间戳 `YYYYMMDD-HHmmss` 放在最前，再接清洗后的会话标题，扩展名 `.md`——时间在前，`listDir` 的名字字典序即时间序，取最新一篇不需要索引文件。标题取 `sessionTitle` 服务的 `get(session).title`（`SessionTitleSnapshot.title`），服务缺失、抛错或读到空串时回退 `handoff.goal`，再回退 `session`。
 
 清洗规则：Windows 非法字符 `<>:"/\|?*` 与控制字符换成空格；空白与 `.` 折叠成 `-`；连续 `-` 合并并去掉首尾 `-`；再按码点截到 `MEMORY_TITLE_LIMIT`（40 字符，不切出半个代理对）；清洗后仍为空用 `session`。重复点击各写一篇新文件，`createIfAbsent` 不覆盖已有文件。
 
-读取（跨会话接手）：`/coding memory open [关键词]` → `readLatestMemory`：`fs.resolve('.agents/memory', { cwd, signal })` 得到目录目标 → `fs.listDir(dir)` 列出目录项 → 只保留文件名形如 `<YYYYMMDD-HHmmss>-…md` 的普通文件（给了关键词时再按文件名不区分大小写过滤）→ 按名字降序取第一条 → `fs.readText(target, signal)` 读出正文 → `agent.steer(controlMessage(text, 'archived handoff: <文件名>'))` 注入当前会话。
+读取（跨会话接手）：`/coding memory open [关键词]` → `readLatestMemory`：`fs.resolve('.agents/memory', { cwd, signal })` 得到目录目标 → `fs.stat` 确认是目录 → `fs.listDir(dir)` 列出目录项 → 只保留文件名形如 `<YYYYMMDD-HHmmss>-…md` 的普通文件（给了关键词时再按文件名不区分大小写过滤）→ 按名字降序逐个 `fs.readText(target, signal)` 读出正文，跳过没有任何记录章节的空快照与读不出来的候选，取第一篇有记录章节的文档（没有任何记录可取、且过程中有候选读不出来时按读盘失败返回，不把坏文件当空存档）→ `compactArchive` 把正文裁成文档头加七节（目标、验收标准、交付记录、后续跟进、待答问题、改动文件、未并表的改动路径；后两节同组——`改动文件` 来自 `handoff.changes`，`未并表的改动路径` 是 worker 报过但没并进 `changes` 的文件；七节全缺或全文没有 `## ` 标题时用整篇原文）→ 注入前先判 `typeof agent.inject === 'function'`，宿主不提供时返回 error 收据（原因里带文档路径），不注入、也不改用 `agent.steer`（那会开一轮，与被动加载语义冲突）→ 注入前用 `agent.inbox.nextStep` 配 `isArchivedHandoffNotice` 认出本会话 pending 的同源快照，并对每条 `agent.inbox.remove(message.id)` 清掉，所以连续两次 `open` 只留最后一篇，inbox / `nextStep` / `remove` 缺失或抛错都不影响命令成功 → `agent.inject(controlMessage(text, 'archived handoff: <文件名>'))`：只把这段上下文挂到下一次 pre-step，不唤醒 driver，所以空闲会话执行后不会自动起一轮；若执行时某次请求的 pre-step 已领取这一步的上下文批次，注入顺延到下一次步边界（宿主契约），收据仍报成功。
 
-注入文案说明这是存档快照、只读，实时状态以 `coding_handoff` 与当前状态机为准，并要求从目标、验收标准、交付记录、后续跟进开始接手，不重做已记录为交付的工作；正文夹在 `--- begin archived handoff document: <文件名> ---` 与对应的结束标记之间。成功收据是 `handoff document loaded: <displayPath>`。接手不改变 stage / mode、不改状态机、不新增 Session 事件，只在用户显式执行命令时发生。
+记录章节：只有目标、约束、验收标准、交付记录、后续跟进、决策、发现、待答问题、任务清单、交接任务（planner）、改动文件、未并表的改动路径、验证这 13 章算「有记录」；`## 下一轮怎么接`、`## 阶段轨迹` 与其它标题都不算。所以只有表头与「下一轮怎么接」的空快照会被跳过、接着读更早的一篇；归档里全是空快照且都能读时按空存档返回（`no handoff document under .agents/memory`），有候选读不出来时按读盘失败返回。
+
+注入文案说明这是存档快照、只读，已作为下一次模型请求的上下文提供，不会自行开始工作，等用户的下一条指令；实时状态以 `coding_handoff` 与当前状态机为准，要求从目标、验收标准、交付记录、后续跟进开始接手，不要自行开始任务、不要自行枚举或查找 `.agents/memory` 下的其它存档、不重做已记录为交付的工作。正文夹在 `--- begin archived handoff document: <文件名> ---` 与对应的结束标记之间，尾部带一行 `Full document: <displayPath>`，是唯一允许读的存档路径，只有需要被裁掉的章节时才读全文。成功收据是 `handoff document loaded: <displayPath>`。接手不改变 stage / mode、不改状态机、不新增 Session 事件，只在用户显式执行命令时发生。
 
 内容：标题与头部（会话、生成时间（UTC）、工作目录、模式 / 阶段、轮次、状态为正常交付或阻塞交付（BLOCKED）），随后按「有内容才输出」追加章节：目标、约束、验收标准、交付记录、后续跟进、决策、发现、待答问题、任务清单、交接任务、改动文件、未并表的改动路径、验证、阶段轨迹，以及固定的「下一轮怎么接」。空章节整节省略（不写「无」）。文档只取状态机与 `coding_handoff` 记录加会话头部（cwd / sessionId），不回读对话正文，也不新增 Session 事件；超过 `MEMORY_LIMIT`（20000 字符）截断到最后一个完整行，并标注「文档已截断」。
 
-失败处理：写入侧缺 `fs` 服务、会话没有 cwd、写入抛错（同名文件已存在、沙箱不允许等）；读取侧缺 `fs` 服务、无 cwd、目录尚不存在（首次使用）、目录为空。以上都收成 `{ ok: false, reason, action }`，命令渲染为 `{kind:'error', text: '<原因> — <处理>'}` 收据，不抛未捕获异常：目录不存在或为空报 `no handoff document under .agents/memory`（不当作文件系统故障），关键词无匹配报 `no handoff document matches "<关键词>"`，`listDir` / `readText` 失败同样收成错误收据；卡片侧失败显示「未能生成交接文档，请重试或执行 /coding memory。」。
+失败处理：写入侧缺 `fs` 服务、会话没有 cwd、写入抛错（同名文件已存在、沙箱不允许等）；读取侧缺 `fs` 服务、无 cwd、目录尚不存在（首次使用）、目录为空。以上都收成 `{ ok: false, reason, action }`，命令渲染为 `{kind:'error', text: '<原因> — <处理>'}` 收据，不抛未捕获异常：目录不存在或为空报 `no handoff document under .agents/memory`（不当作文件系统故障），关键词无匹配报 `no handoff document matches "<关键词>"`；`listDir` 失败，或一条记录都没取到且过程中有候选 `readText` 失败，收成读盘失败收据（单个候选读不出来、但更早一篇可用时直接跳过）；卡片侧失败显示「未能生成交接文档，请重试或执行 /coding memory。」。
 
 边界：按钮只生成文档，不结束会话、不改变 stage / mode、不停止任何运行时状态；需要收尾任务时按原有方式让本轮正常结束。
 
@@ -316,7 +320,7 @@ worker 派发带 `agentOptions.reasoningEffort`：implement worker 固定 low；
 | plan         | 目标与可观察验收；若 handoff 已有 `Delivered` 段，按续接轮处理（从该记录与 follow-ups 出发，不重做上一轮）；`delegate_plan` 输出单一职责子任务，并自动并入交接记录；每个子任务写清目标、涉及文件、验收标准、不碰的范围；一次性需求不做抽象与可配置性，更简方案优先；把目标转成可执行检查写进任务 `acceptance`（缺陷=复现用例、新校验=异常输入、重构=既有测试）；`todo_write` 小改单文件 1–3 步、多文件 4–6 步，严格大于三条必须先 `delegate_plan`（派发失败也算尝试；planner 为 `auto`、主 Agent 是 planner 路由或 `requirePlanner: off` 时豁免） |
 | implement    | 主代理不能编辑；给 worker 自包含任务并带上交接的 goal / constraints / 验收标准；brief 必须写明边界与编辑纪律（只改任务相关行、不顺手重构或重排、匹配现有风格、只删本次引入的失效导入、原有死代码只报告不删除）；worker 报告的文件自动并入 changes，编辑数决定验证门禁；改动触及对外行为时，把受影响的文档更新作为任务单一条派发（内部重构与只改测试不要求） |
 | verify       | 先窄后宽；先有 acceptance 才能进入；按计划声明的 acceptance 逐条核（缺陷看同一命令红转绿、重构看既有套件全绿、新校验看异常输入失败），没触达改动的绿灯不算证据；失败按预算记账，耗尽后 deliver 只能 BLOCKED；不得声称未运行的检查 |
-| deliver      | 需 goal + acceptance；结束前用 `coding_handoff({ delivered, followUps })` 写回交付记录（下一轮与重开的会话读记录，不读本轮正文）；先结论、再文件路径、再验证证据与残余风险；对着记录汇报：需求阶段的 goal、计划的边界、验证引用的 acceptance，并说明哪条验收有证据；BLOCKED 交付只报失败证据；交付成功后提示开新会话接手下一个任务，可一键生成交接文档（`/coding memory`，卡片上也有按钮） |
+| deliver      | 需 goal + acceptance；结束前用 `coding_handoff({ delivered, followUps })` 写回交付记录（下一轮与重开的会话读记录，不读本轮正文）；先结论、再文件路径、再验证证据与残余风险；对着记录汇报：需求阶段的 goal、计划的边界、验证引用的 acceptance，并说明哪条验收有证据；BLOCKED 交付只报失败证据；交付成功后提示同一方向可继续、换方向再开新会话接手下一个任务，可一键生成交接文档（`/coding memory`，卡片上也有按钮） |
 
 ## 4. 配置参考
 

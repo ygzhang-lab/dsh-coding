@@ -2,21 +2,37 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
-## 未发布
+## 0.1.2（2026-12-01）
+
+对应标签 `v0.1.2`；`package.json` 版本为 `0.1.2`。本版修复 worker 派发失败的汇报与 `/coding memory` 系列问题（空记录拒写、空快照遮挡、被动加载文案、缺 `agent.inject` 静默成功、重复注入、裁剪丢章节），并降低 planner 报告因 JSON 非法失败的风险。
 
 ### 修复
 
 - worker 派发失败不再输出空原因：worker 在 `stopReason` 为 `error` / `aborted` / `max-tokens` / `refusal`、`completed` 但没有返回结构化报告，或报告的 `summary` 为空时，插件按原因给出可执行下一步，并在 `state.worker.summary`、工具结果与失败通知里带上子会话 id；没有可用报告摘要时，worker 的原始正文附在原因之后，工具结果的 `output` 字段不再重复这段正文。进入 checkpoint 的 `summary` 无论来自报告还是兜底都按 600 字符截断。背景：同进程（spawn）子代理的 `SubagentResult` 没有 `diagnostic`，`session/event` 与 `agent/*` 又是 agent 作用域过滤，插件读不到子代理的报错原文，只能汇报能确认的事实。
+- `/coding memory` 在没有任何可归档记录的会话里拒写：拿到 fs 服务、确认 cwd 之后、组装文档之前，按 `handoff` 的各记录字段、任务单、改动文件与验证判定（纯阶段轨迹不算记录），命中时返回 error 收据并零写盘，处理办法指向 `/coding memory open`；空会话不再写出只有表头的空快照。
+- `/coding memory open` 跳过空快照与读不出来的候选：按文件名降序逐个 `readText`，只有记录章节（目标 / 约束 / 验收标准 / 交付记录 / 后续跟进 / 决策 / 发现 / 待答问题 / 任务清单 / 交接任务 / 改动文件 / 未并表的改动路径 / 验证）的文档才算命中，`## 下一轮怎么接` 与 `## 阶段轨迹` 不算；单个候选读盘失败（被锁、权限、编码错误）时跳过并继续找更早的一篇，但一条记录都没取到且过程中有候选读不出来时按读盘失败返回，不把坏文件当空存档；归档里全是空快照且都能读时按空存档返回。背景：空会话写出的快照会挡住真实交接文档。
+- `/coding memory open` 注入正文自相矛盾：原来既禁止读 `.agents/memory` 下的存档、又要求在需要被裁掉的章节时读全文路径。现在只禁止自行枚举或查找其它存档，末尾给出的全文路径是唯一例外；`src/core/contract.ts` 的 requirements 契约同步改成同一说法。
+- 宿主不提供 `agent.inject` 时 `/coding memory open` 不再静默成功：先判 `typeof agent.inject === 'function'`，缺失时返回 error 收据并在原因里带上文档路径，不注入、不报成功、不改用 `agent.steer`（那会开一轮，与被动加载语义冲突）。新增 `commandText` 键 `memoryOpenNoInjectReason` / `memoryOpenNoInjectAction`（中英成对）。
+- 连续两次 `/coding memory open` 不再堆两份摘要：注入前扫 `agent.inbox.nextStep`，用新增的 `isArchivedHandoffNotice` + `ARCHIVED_HANDOFF_SUMMARY_PREFIX`（`src/core/messages.ts`）认出本插件注入的快照，并以 `agent.inbox.remove(message.id)` 清掉，只保留最后一篇；inbox / `nextStep` / `remove` 缺失或抛错都不影响命令成功。
+- `compactArchive` 的保留集合补上「未并表的改动路径」（与「改动文件」同组）：六节变七节，承接方不再漏看 implement worker 报过但没并进 `changes` 的文件。
 
 ### 变更
 
 - planner 报告瘦身以降低 `structured_output` 参数 JSON 非法导致的失败：`plannerPrompt` 与 `PLANNER_REPORT_SCHEMA` 的字段说明要求 `summary` 最多两句话（300 字符）、详细分析写进普通正文、JSON 字符串里的半角双引号必须转义或改用「」、禁止代码块与字符串内裸换行，路径写进 `files`。实测依据：vue3-boot 会话库 19 次 planner 派发有 4 次因此整体失败（21%），implement 61 次 0 失败。同时核实宿主 `outputSchema` 只接受 JSON Schema 子集（`type` / `oneOf` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` 与注解 `description` / `title` / `default` / `examples`），`maxLength` 之类的关键字会在派发时抛 `JsonSchemaError`、让整次派发失败，所以 300 字符只作为 description 与提示词的约束，不做 schema 校验；进 checkpoint 前仍按 600 字符截断。
+- 交付契约的 `Close the round` 同时写明本轮用 `/coding memory`（卡片上也有按钮）写交接文档、下一个任务开新会话用 `/coding memory open` 接手，并说明普通 `/coding memory` 在新会话里没有可归档内容。
+- 新增 `docs/ROADMAP.md` 记录已确认、尚未实现的后续工作（当前是交付卡片上的 `[新会话]` 按钮计划），README 指向该文件；已实现行为仍以 DETAIL / COMMANDS 为准。
+- `/coding memory open` 改为被动加载：`agent.inject` 替代 `agent.steer`，空闲会话不再自动起一轮，等用户下一条消息才生效；若执行命令时某次请求的 pre-step 已领取这一步的上下文批次，注入顺延到下一次步边界（宿主契约），命令仍报成功。注入正文经新增的纯函数 `compactArchive` 裁剪，只保留文档头与「目标 / 验收标准 / 交付记录 / 后续跟进 / 待答问题 / 改动文件 / 未并表的改动路径」七节、其余章节按需读全文（正文给出全文路径），七节全缺时回退整篇原文；requirements 契约改为说明存档快照可能已在上下文里、只禁止自行枚举或查找其它存档（正文末尾的全文路径是唯一例外，只在需要被裁掉的章节时才读）。
+- 「一次会话只跑一个任务」的表述改为「一次会话只跑同一个方向的任务」：同一方向（同一目标下继续修、继续补、继续验证）可以在同一会话里接着做，方向变了才新开会话。底层约束不变——`coding_handoff` 的 acceptance / constraints 等字段只追加，续做时上一个任务的验收标准仍会满足新任务的 verify / deliver 门禁，所以文档保留这条机械原因并说明「换方向请新开会话、用 `/coding memory open` 接手」。交付契约的 `Close the round` 与 `docs/DETAIL.md` 的 deliver 说明同步。
 
 ### 测试
 
+- 测试总数 343，全部通过（`pnpm test`，先执行 `pnpm build`）。
 - 新增断言：无报告失败的文案含角色、`stopReason`、`childId` 且 ≤ 600 字符并进入失败通知；五种未完成原因各自的下一步；worker 自带的失败报告不被覆盖；planner 报告 schema 的字段说明与提示词硬规则随派发下发。
 - 新增断言：`completed` 但只输出正文的会话把正文接在原因之后；报告 `summary` 为空串时回退到同一兜底且文本非空；报告摘要超长时进 checkpoint 恰为 600 字符。
 - 新增断言：`delegate_plan` 下发的 `outputSchema` 每个节点只使用宿主子集内的关键字（加 `maxLength` 之类会让用例变红）。
+- 新增断言：空会话执行 `/coding memory` 返回 error 收据且 `harness.writes.length === 0`；只有 `verification` 定义的会话仍可写盘；`readLatestMemory` 跳过空快照取更早一篇、全是空快照报空存档、跳过读不出来的候选取更早一篇、一条记录都没取到且过程中有候选读不出来时报读盘失败（而不是空存档）；全新会话端到端执行 `/coding memory` 得到 error 收据且零写盘。
+- 新增断言：`/coding memory open` 走 `agent.inject`、`agent.steer` 未被调用；注入正文只含七节（不含任务清单 / 验证 / 阶段轨迹 / 下一轮怎么接）且带全文路径；`test/memory.test.mjs` 新增 `compactArchive` 三例（保留七节并丢弃其余八节、文档头与节序保留、无七节或全文没有 `## ` 标题时原样返回全文）。
+- 新增断言：`compactArchive` 保留七节（含「未并表的改动路径」正文）；`commandText` 两种语言缺 inject 的文案带文档路径并指向命令；`/coding memory open` 缺 `agent.inject` 时回 error 收据且不报 `handoff document loaded:`；连续两次 `open` 只留一条 pending（按消息 id remove）；`remove` 抛错仍成功。
 
 ## 0.1.1（2026-12-01）
 
@@ -55,7 +71,7 @@
 - `/coding init` 的模型调用改为按章节分批执行：各批正文去空白后按批次顺序用空行拼接，拼接结果仍只走一次 `composeGeneratedDoc`（新建）或一次 `applyModelSections`（更新），零占位符与 150 行上限不变；任一批失败即整体失败，原因前缀 `第 N/M 批：`，此时尚未进入写盘阶段，仍然零写盘（不会写出半份文档）。
 - 显式 workspace 声明（`pnpm-workspace.yaml` / `package.json` 的 `workspaces` 等）的模块路径保持原样，不受两级收敛影响；无 manifest 的二级目录仍生成 `kind: 'unknown'`、`name = basename`、`entries: []` 的模块事实。
 - 交接文档改名为 `<UTC YYYYMMDD-HHmmss>-<清洗后的会话标题>.md`：时间戳在前，`listDir` 的名字字典序即时间序；标题取 `sessionTitle` 服务的 `get(session).title`，缺失 / 抛错 / 空串时回退 `handoff.goal`，再回退 `session`，清洗 Windows 非法字符与控制字符、空白与 `.` 折叠成 `-`、按码点截到 40 字符。
-- 新增 `/coding memory open [关键词]` 跨会话接手：只读 `.agents/memory` 下的存档，按文件名不区分大小写过滤后取名字最大的一篇，经 `agent.steer(controlMessage(…))` 注入当前会话，并声明它是存档快照、实时状态以 `coding_handoff` 为准；不改变 stage / mode / 状态机，不新增 Session 事件。
+- 新增 `/coding memory open [关键词]` 跨会话接手：只读 `.agents/memory` 下的存档，按文件名不区分大小写过滤后取名字最大的一篇，经 `agent.steer(controlMessage(…))` 注入当前会话，并声明它是存档快照、实时状态以 `coding_handoff` 为准；不改变 stage / mode / 状态机，不新增 Session 事件。（未发布版本已改为 `agent.inject` 被动加载）
 - `/coding` 命令面改为中英双语：新增 `src/command-text.ts`（`commandText` / `initText`），命令描述、`input.hint`、全部回执、`/coding memory` 的固定原因与处理办法、`/coding init` 的回执与后台通知都按会话语言输出；英文文案保持既有逐字文本，中文为新增翻译；模型面向的契约与注入正文仍为英文，命令描述在注册时定型（切换界面语言需重启 DSH）。
 
 ### 修复

@@ -47,7 +47,7 @@ DSH Coding 是 DSH 的工程化任务编程智能体插件，Codex 五段式契�
 
 五个阶段（requirements → plan → implement → verify → deliver）能不能往下走，由插件按事实判定：是否完成只读观察、是否有任务单、是否有落盘编辑、最近一次验证是否通过。模型只能提出推进请求，放不放行不参考它的说法。
 
-实现阶段主代理的工具表被裁剪，编辑工具直接移除，改文件只能走 `delegate_implement`；交付阶段工具表不再收窄，命令看得见但门禁拒绝执行，只做只读汇报。正常交付后建议为下一个任务开新会话，可用 `/coding memory`（卡片上也有按钮）一键生成交接文档，新会话按它接手。planner / implement / verify 三个 worker 各有独立上下文与工具白名单，默认跟随主代理当前模型，也可以各填 `provider/model`。
+实现阶段主代理的工具表被裁剪，编辑工具直接移除，改文件只能走 `delegate_implement`；交付阶段工具表不再收窄，命令看得见但门禁拒绝执行，只做只读汇报。正常交付后建议为下一个任务开新会话：本轮用 `/coding memory`（卡片上也有按钮）一键生成交接文档，下一个任务开新会话后用 `/coding memory open` 接手：接手是把最新一篇交接文档裁剪成七节（含未并表的改动路径）挂到下一次模型请求，不会自动起一轮干活，发出下一条指令后模型才接着做。planner / implement / verify 三个 worker 各有独立上下文与工具白名单，默认跟随主代理当前模型，也可以各填 `provider/model`。
 
 阶段之间的结论写进 `coding_handoff`，交接记录与验证结果随整值 checkpoint 持久化，重启与翻页都能读回。会话控制卡片与阶段胶囊从持久投影回放，刷新、重开、历史翻页看到的都是当时的真实状态。
 
@@ -118,6 +118,8 @@ Coding 会话里有两个可视化出口，都只读，数据来自持久会话�
 
 实现细节、判定条件与边界情况见 [设计思路与分层结构](docs/DETAIL.md)。
 
+后续版本计划见 [后续版本计划](docs/ROADMAP.md)。
+
 ## 安装
 
 环境要求：Node.js ≥ 24.9.0（与 `package.json` 的 `engines.node` 一致；DSH 0.2.2-rc.5 内置 Node 24.21.0，满足该下限）、DSH ≥ 0.2.2-rc.5、pnpm 12+。
@@ -143,7 +145,7 @@ DSH 桌面 / **插件** 页面：**DSH Coding** → **更新**。
 1. 新建会话，预设选择 **Coding**。worker 预设（共四个，含带仓库指令的 verify 变体）只用于 `delegate_*` 派发，不出现在预设列表。
 2. 空白首页输入框旁可选**工作模式**（自动 / 问答 / 审查 / Codex）。默认**自动**先做需求分析，再用 `coding_mode` 选定后续工作流；不确定时回退到问答。
 3. 正常提需求：需求分析 → 规划（planner worker 勘探现状并输出单一职责子任务）→ 任务单 → 实现（implement worker）→ 验证（verify worker）。三个 worker 默认跟随主代理当前模型（`auto`）。每个子任务写清目标、涉及文件、验收方式与不碰的范围。
-4. **一次会话只跑一个任务**：换任务请新开会话。`coding_handoff` 的 acceptance / constraints 等字段只追加，同一会话复用会让上一个任务的验收标准继续满足新任务的门禁；目前没有清空交接记录的入口（`coding_handoff({ reset: true })` 与 `/coding reset` 只重置验证重试预算）。
+4. **一次会话只跑同一个方向的任务**：同一方向可以接着做，换方向请新开会话（下一轮用 `/coding memory open` 接手）。`coding_handoff` 的 acceptance / constraints 等字段只追加，同一会话复用会让上一个任务的验收标准继续满足新任务的门禁，所以续做的前提仍是同一方向；目前没有清空交接记录的入口（`coding_handoff({ reset: true })` 与 `/coding reset` 只重置验证重试预算）。
 
 ## 配置
 
@@ -228,7 +230,7 @@ planner 用 pro 勘探现状、拆出单一职责的子任务，implement / veri
 ## 最佳任务实践
 
 1. 一个任务只做同方向的一类事（不是一件事），不要一次把想要的全塞进来；提示词不要长篇大论，最重要的是明确目标和边界。
-2. 任务特别大时按依赖拆成几轮：子任务超过十个，或者一轮里验证跑不完，就在本轮只做第一批，把剩余轮次写进 `coding_handoff` 的 `followUps` / `open`，结束时用 `/coding memory` 生成交接文档，下一轮新开会话用 `/coding memory open` 接手。每批控制在 8 条任务以内。
+2. 任务特别大时按依赖拆成几轮：子任务超过十个，或者一轮里验证跑不完，就在本轮只做第一批，把剩余轮次写进 `coding_handoff` 的 `followUps` / `open`，结束时用 `/coding memory` 生成交接文档，下一轮新开会话用 `/coding memory open` 接手（被动加载，发下一条消息才生效）。每批控制在 8 条任务以内。
 3. 创建项目级 `AGENTS.md`，记录项目背景、目标、当前状态、关键里程碑、交付物、验收标准、依赖关系、协作流程、常见问题、FAQ 等，作为需求分析的基础。可先用 `/coding init` 生成项目级文档、`/coding init -modules` 生成模块级文档，再人工补充；参数与回执见 [命令使用指南](docs/COMMANDS.md)。
 4. 大型工程项目建议加模块级（目录级）`AGENTS.md`，记录模块背景、目标、当前状态、交付物、验收标准、依赖关系、协作流程、常见问题、FAQ 等，作为具体工程任务的基础。同样可用 `/coding init -modules` 生成后人工补充；参数与回执见 [命令使用指南](docs/COMMANDS.md)。
 5. 使用 Git/GitLab 做代码托管，按一库一项目（服务）原则建仓管理，配合明确的标签化／版本号机制联动发布。

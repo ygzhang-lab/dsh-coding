@@ -18,11 +18,11 @@
 - 改 `test/` 前：读 [test/AGENTS.md](test/AGENTS.md)（测试矩阵、验证步骤）。
 - 改 `scripts/` 前：读 [scripts/AGENTS.md](scripts/AGENTS.md)（构建流程与挂载调试）。
 
-## 会话边界：一次会话只跑一个任务
+## 会话边界：一次会话只跑同一个方向的任务
 
-一个 Coding 会话只服务一个任务；换任务请新开会话，不要在同一个会话里接着做第二个任务。
+一个 Coding 会话只服务一个方向的任务：同一方向（同一个目标下继续修、继续补、继续验证）可以在同一会话里接着做；方向变了——换需求、换模块、换交付物——就新开会话，不要把两件事串在一个会话里。
 
-原因：`coding_handoff` 的 constraints / decisions / findings / acceptance / tasks 等列表字段只追加，只有 `goal` 与 `delivered` 会覆盖；复用会话时，上一个任务的 `acceptance` 仍会满足新任务进入 verify / deliver 的门禁，等于用旧证据放行新任务，交付结论就不可信了。`coding_handoff({ reset: true })` 只重置验证重试预算，不清空交接记录。
+原因：`coding_handoff` 的 constraints / decisions / findings / acceptance / tasks 等列表字段只追加，只有 `goal` 与 `delivered` 会覆盖。同一会话续做时，上一个任务的 `acceptance` 仍会满足新任务的 verify / deliver 门禁，等于用旧证据放行新任务，交付结论就不可信了。所以「同一个方向」是可以续做的边界，不是「上一个任务的验收标准也适用」的许可：换方向请新开会话，并在新会话里用 `/coding memory open` 接手。`coding_handoff({ reset: true })` 只重置验证重试预算，不清空交接记录。
 
 ## 0. 不可违背的硬规则（速览，完整条款见 src/AGENTS.md）
 
