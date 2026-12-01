@@ -2,6 +2,22 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
+## 未发布
+
+### 修复
+
+- worker 派发失败不再输出空原因：worker 在 `stopReason` 为 `error` / `aborted` / `max-tokens` / `refusal`、`completed` 但没有返回结构化报告，或报告的 `summary` 为空时，插件按原因给出可执行下一步，并在 `state.worker.summary`、工具结果与失败通知里带上子会话 id；没有可用报告摘要时，worker 的原始正文附在原因之后，工具结果的 `output` 字段不再重复这段正文。进入 checkpoint 的 `summary` 无论来自报告还是兜底都按 600 字符截断。背景：同进程（spawn）子代理的 `SubagentResult` 没有 `diagnostic`，`session/event` 与 `agent/*` 又是 agent 作用域过滤，插件读不到子代理的报错原文，只能汇报能确认的事实。
+
+### 变更
+
+- planner 报告瘦身以降低 `structured_output` 参数 JSON 非法导致的失败：`plannerPrompt` 与 `PLANNER_REPORT_SCHEMA` 的字段说明要求 `summary` 最多两句话（300 字符）、详细分析写进普通正文、JSON 字符串里的半角双引号必须转义或改用「」、禁止代码块与字符串内裸换行，路径写进 `files`。实测依据：vue3-boot 会话库 19 次 planner 派发有 4 次因此整体失败（21%），implement 61 次 0 失败。同时核实宿主 `outputSchema` 只接受 JSON Schema 子集（`type` / `oneOf` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` 与注解 `description` / `title` / `default` / `examples`），`maxLength` 之类的关键字会在派发时抛 `JsonSchemaError`、让整次派发失败，所以 300 字符只作为 description 与提示词的约束，不做 schema 校验；进 checkpoint 前仍按 600 字符截断。
+
+### 测试
+
+- 新增断言：无报告失败的文案含角色、`stopReason`、`childId` 且 ≤ 600 字符并进入失败通知；五种未完成原因各自的下一步；worker 自带的失败报告不被覆盖；planner 报告 schema 的字段说明与提示词硬规则随派发下发。
+- 新增断言：`completed` 但只输出正文的会话把正文接在原因之后；报告 `summary` 为空串时回退到同一兜底且文本非空；报告摘要超长时进 checkpoint 恰为 600 字符。
+- 新增断言：`delegate_plan` 下发的 `outputSchema` 每个节点只使用宿主子集内的关键字（加 `maxLength` 之类会让用例变红）。
+
 ## 0.1.1（2026-12-01）
 
 对应标签 `v0.1.1`（已推送到 GitHub）；`package.json` 版本为 `0.1.1`，npm 包由维护者手动发布。本版在 rc4 的基础上新增「Token 消耗优化」三项（上下文预算、契约注入节奏、按阶段分配推理等级）、工具表两档收敛与阶段契约的工程准则，并包含下方原有的 `/coding init` 与交接文档改动。

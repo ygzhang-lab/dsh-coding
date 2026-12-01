@@ -68,7 +68,7 @@ src/
 | `AgentOptions`               | 只有 `provider / model / reasoningEffort / maxTokens`，**没有工具字段**                                                 | `dsh-agent/src/runtime-types.ts`               |
 | `SubagentStartRequest`       | 有 `agentPreset / agentOptions / outputSchema / cwd / maxDepth`；**没有** `toolFilter`                                  | `dsh-subagent/src/types.ts`                    |
 | spawn provider               | `agentOptions / agentPreset / outputSchema / depthLimit` 全为 true；不继承父上下文                                      | `dsh-subagent-spawn-in-process/src/index.ts`   |
-| 结构化子代理                 | `outputSchema` 注册 `structured_output` 工具、追加提示并校验取值                                                        | `dsh-subagent/src/structured.ts`               |
+| 结构化子代理                 | `outputSchema` 注册 `structured_output` 工具、追加提示并校验取值；`start` 先过 `assertObjectJsonSchema`，只接受 `type` / `oneOf` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` 与注解 `description` / `title` / `default` / `examples`，其余关键字（如 `maxLength`）抛 `JsonSchemaError`、整次派发失败 | `dsh-subagent/src/index.ts`、`dsh-tools/src/json-schema.ts` |
 | 会话事件                     | 未知且非 `ignorable` 的事件会让 Session 拒绝重开                                                                        | `dsh-session/src/index.ts`                     |
 | 新会话首页                   | `conversation.hero.options` 仅在空白首页且存在 `sessionId` 时渲染                                                       | `dsh-client-ui-conversation`                   |
 | 预设 Remote                  | `remote.agentPresets.list/select`；Host 侧过滤替换 `ctx.agentPresets.remoteExportList`（网关用 `Reflect.get` 解析实现） | `dsh-agent-preset-registry/src/index.ts`       |
