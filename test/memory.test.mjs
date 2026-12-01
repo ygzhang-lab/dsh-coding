@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import {
   MEMORY_LIMIT,
   MEMORY_TITLE_LIMIT,
+  compactArchive,
   composeMemoryDocument,
   memoryFileName,
   readLatestMemory,
@@ -92,7 +93,7 @@ function createFakeFs(writes) {
 }
 
 /** A fake fs service backed by an in-memory `files` map, for the read path. */
-function createFakeReader(files) {
+function createFakeReader(files, unreadable = new Set()) {
   return {
     async resolve(path) {
       return { targetKey: path, displayPath: `D:/proj/${path}` }
@@ -119,7 +120,9 @@ function createFakeReader(files) {
       return entries
     },
     async readText(target) {
-      return files.get(String(target.targetKey))
+      const key = String(target.targetKey)
+      if (unreadable.has(key)) throw new Error('EACCES: denied')
+      return files.get(key)
     },
   }
 }
@@ -203,6 +206,61 @@ test('empty handoff sections are omitted instead of rendered as headings', () =>
   assert.doesNotMatch(document, /## 决策/u)
   assert.doesNotMatch(document, /## 后续跟进/u)
   assert.doesNotMatch(document, /## 验收标准/u)
+})
+
+test('compactArchive keeps the seven follow-up sections and drops the rest', () => {
+  const document = composeMemoryDocument(inputOf({
+    handoff: handoffOf({ open: ['which default?'] }),
+  }))
+
+  const compact = compactArchive(document)
+
+  for (const kept of ['## 目标', '## 验收标准', '## 交付记录', '## 后续跟进', '## 待答问题', '## 改动文件', '## 未并表的改动路径']) {
+    assert.match(compact, new RegExp(kept, 'u'), `${kept} belongs to the follow-up summary`)
+  }
+  for (const dropped of [
+    '## 约束',
+    '## 决策',
+    '## 发现',
+    '## 任务清单',
+    '## 交接任务（planner）',
+    '## 验证',
+    '## 阶段轨迹',
+    '## 下一轮怎么接',
+  ]) {
+    assert.doesNotMatch(compact, new RegExp(dropped, 'u'), `${dropped} is trimmed from the summary`)
+  }
+  assert.match(compact, /- src\/b\.ts/u, 'the unlisted path itself survives the trim')
+})
+
+test('compactArchive keeps the document header and the original section order', () => {
+  const document = composeMemoryDocument(inputOf({
+    handoff: handoffOf({ open: ['which default?'] }),
+  }))
+
+  const compact = compactArchive(document)
+  const kept = ['## 目标', '## 验收标准', '## 交付记录', '## 后续跟进', '## 待答问题', '## 改动文件', '## 未并表的改动路径']
+
+  assert.match(compact, /^# Coding 任务交接文档\n/u, 'the title line survives')
+  assert.match(compact, /- 会话: session-1/u, 'the header block survives')
+  assert.match(compact, /ship the flag/u, 'the kept section bodies survive verbatim')
+  assert.ok(
+    compact.indexOf('# Coding 任务交接文档') < compact.indexOf('## 目标'),
+    'the header stays in front of the first kept section',
+  )
+
+  const positions = kept.map(heading => compact.indexOf(heading))
+  const sorted = [...positions].sort((a, b) => a - b)
+  assert.deepEqual(positions, sorted, 'the kept sections keep the document order')
+})
+
+test('compactArchive returns a document without any follow-up section unchanged', () => {
+  const decisionsOnly = '# Coding 任务交接文档\n\n- 会话: c\n\n## 决策\n- keep it small\n'
+    + '\n## 阶段轨迹\n- verify → deliver（verification passed）\n'
+  const untitled = '# notes\n\nnothing shaped like a handoff document here.\n'
+
+  assert.equal(compactArchive(decisionsOnly), decisionsOnly, 'no follow-up section means the full document')
+  assert.equal(compactArchive(untitled), untitled, 'a document without an `## ` heading is returned as-is')
 })
 
 test('an oversized delivery record is truncated and marked', () => {
@@ -292,12 +350,41 @@ test('a failing write becomes a receipt instead of an exception', async () => {
   }
   const agent = { session: { header: { cwd: 'D:/proj' } }, ctx: {} }
   const state = createState('session-1', 'codex')
+  state.handoff = handoffOf({ goal: 'fix the flag' })
 
   const result = await writeMemoryDocument(ctx, agent, state)
 
   assert.equal(result.ok, false)
   assert.match(result.reason, /disk full/u)
   assert.equal(typeof result.action, 'string')
+})
+
+test('writeMemoryDocument refuses a session with nothing to archive', async () => {
+  const writes = []
+  const ctx = { get: (name) => (name === 'fs' ? createFakeFs(writes) : undefined) }
+  const agent = { session: { header: { cwd: 'D:/proj' } }, ctx: {} }
+  const state = createState('session-1', 'codex')
+
+  const result = await writeMemoryDocument(ctx, agent, state)
+
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /no archivable record/u)
+  assert.match(result.action, /\/coding memory open/u, 'the receipt names the command that loads an earlier round')
+  assert.equal(writes.length, 0, 'an empty session writes no document')
+})
+
+test('writeMemoryDocument archives a session that only ran a verification', async () => {
+  const writes = []
+  const ctx = { get: (name) => (name === 'fs' ? createFakeFs(writes) : undefined) }
+  const agent = { session: { header: { cwd: 'D:/proj' } }, ctx: {} }
+  const state = createState('session-1', 'codex')
+  state.verification = outcome()
+
+  const result = await writeMemoryDocument(ctx, agent, state)
+
+  assert.equal(result.ok, true)
+  assert.equal(writes.length, 1, 'a recorded check is enough to archive')
+  assert.match(writes[0].content, /## 验证/u)
 })
 
 /** One reader `ctx`/`agent` pair over an in-memory `.agents/memory` directory. */
@@ -311,8 +398,8 @@ function readerOf(fake) {
 /** The three-file directory the read assertions share; `notes.md` is not a handoff document. */
 function archiveOf() {
   return new Map([
-    [memoryKey('20260715-063012-fix-flag.md'), '# Coding 任务交接文档\n\n- 会话: a\n'],
-    [memoryKey('20260716-101500-weekly-report.md'), '# Coding 任务交接文档\n\n- 会话: b\n'],
+    [memoryKey('20260715-063012-fix-flag.md'), '# Coding 任务交接文档\n\n- 会话: a\n\n## 目标\nship the flag\n'],
+    [memoryKey('20260716-101500-weekly-report.md'), '# Coding 任务交接文档\n\n- 会话: b\n\n## 交付记录\nturn 1: shipped it\n'],
     [memoryKey('notes.md'), '# notes\n'],
   ])
 }
@@ -424,4 +511,81 @@ test('a Host without the fs service cannot read a handoff document', async () =>
 
   assert.equal(result.ok, false)
   assert.match(result.reason, /fs service/u)
+})
+
+/** 空会话写出的快照：只有表头与固定尾节，没有任何记录章节。 */
+const EMPTY_SNAPSHOT = '# Coding 任务交接文档\n\n- 会话: c\n- 模式 / 阶段: auto / requirements\n'
+  + '- 轮次: turn 0\n\n## 下一轮怎么接\n'
+  + '- 这份文档是本轮状态机与 coding_handoff 记录的存档快照；下一轮继续时以 coding_handoff 的实时记录为准。\n'
+
+test('readLatestMemory skips the empty snapshot a new session wrote', async () => {
+  const files = new Map([
+    [memoryKey('20260715-063012-fix-flag.md'), '# Coding 任务交接文档\n\n- 会话: a\n\n## 目标\nship the flag\n'],
+    [memoryKey('20260716-101500-session.md'), EMPTY_SNAPSHOT],
+  ])
+  const { ctx, agent } = readerOf(createFakeReader(files))
+
+  const result = await readLatestMemory(ctx, agent)
+
+  assert.equal(result.ok, true)
+  assert.equal(result.name, '20260715-063012-fix-flag.md', 'the empty snapshot never shadows a real handoff')
+  assert.match(result.content, /ship the flag/u)
+})
+
+test('readLatestMemory reports an archive of empty snapshots as empty', async () => {
+  const files = new Map([
+    [memoryKey('20260715-063012-session.md'), EMPTY_SNAPSHOT],
+    [memoryKey('20260716-101500-session.md'), EMPTY_SNAPSHOT],
+  ])
+  const { ctx, agent } = readerOf(createFakeReader(files))
+
+  const result = await readLatestMemory(ctx, agent)
+
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /no handoff document under/u)
+  assert.notEqual(result.action.trim(), '', 'a failure always names what to do next')
+})
+
+test('readLatestMemory skips a candidate it cannot read', async () => {
+  const newest = memoryKey('20260716-101500-fix-flag.md')
+  const files = new Map([
+    [memoryKey('20260715-063012-weekly-report.md'), '# Coding 任务交接文档\n\n- 会话: a\n\n## 目标\nship the flag\n'],
+    [newest, '# Coding 任务交接文档\n\n- 会话: b\n\n## 目标\nharden the parser\n'],
+  ])
+  const { ctx, agent } = readerOf(createFakeReader(files, new Set([newest])))
+
+  const result = await readLatestMemory(ctx, agent)
+
+  assert.equal(result.ok, true, 'one unreadable candidate never fails the whole archive')
+  assert.equal(result.name, '20260715-063012-weekly-report.md', 'the older readable handoff is used instead')
+  assert.match(result.content, /ship the flag/u)
+})
+
+test('readLatestMemory reports a read failure only when no candidate can be read', async () => {
+  const files = new Map([
+    [memoryKey('20260715-063012-weekly-report.md'), '# Coding 任务交接文档\n\n- 会话: a\n\n## 目标\nship the flag\n'],
+    [memoryKey('20260716-101500-fix-flag.md'), '# Coding 任务交接文档\n\n- 会话: b\n\n## 目标\nharden the parser\n'],
+  ])
+  const { ctx, agent } = readerOf(createFakeReader(files, new Set(files.keys())))
+
+  const result = await readLatestMemory(ctx, agent)
+
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /EACCES/u, 'the filesystem reason survives')
+  assert.match(result.action, /filesystem/u, 'the receipt still says what to fix')
+})
+
+test('readLatestMemory reports a read failure over an archive holding only empty snapshots', async () => {
+  const unreadable = memoryKey('20260716-101500-session.md')
+  const files = new Map([
+    [memoryKey('20260715-063012-session.md'), EMPTY_SNAPSHOT],
+    [unreadable, EMPTY_SNAPSHOT],
+  ])
+  const { ctx, agent } = readerOf(createFakeReader(files, new Set([unreadable])))
+
+  const result = await readLatestMemory(ctx, agent)
+
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /EACCES/u, 'an unread candidate is not silently reported as an empty archive')
+  assert.doesNotMatch(result.reason, /no handoff document under/u)
 })

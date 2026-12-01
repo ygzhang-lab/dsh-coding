@@ -1992,6 +1992,23 @@ test('/coding memory reports a missing fs service instead of throwing', async ()
   assert.equal(harness.writes.length, 0, 'nothing is written when the Host serves no filesystem')
 })
 
+test('/coding memory refuses a session with nothing to archive', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+
+  const receipt = await harness.commands[0].handler({
+    agent,
+    rawInput: 'memory',
+    signal: new AbortController().signal,
+  })
+
+  assert.equal(receipt.kind, 'error')
+  assert.match(receipt.text, /no archivable record/u)
+  assert.match(receipt.text, /\/coding memory open/u, 'the receipt points at the command that takes over an earlier round')
+  assert.equal(harness.writes.length, 0, 'nothing is written before the session records anything')
+})
+
 test('/coding memory open loads the newest archived handoff document', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-coding-memory-open-'))
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'fixture', scripts: { test: 'exit 0' } }))
@@ -2006,6 +2023,12 @@ test('/coding memory open loads the newest archived handoff document', async () 
   const run = await harness.callTool(TOOL.verification, { kind: 'test', scope: 'package' }, agent)
   assert.equal(run.passed, true, 'the passing check opens deliver')
   await harness.callTool(TOOL.stage, { stage: 'deliver' }, agent)
+  // 交付记录、后续跟进与待答问题都要进文档，裁剪后的保留章节才齐全。
+  await harness.callTool(TOOL.handoff, {
+    delivered: 'shipped the flag',
+    followUps: ['harden the parser'],
+    open: ['which default?'],
+  }, agent)
 
   // 先写一篇交接文档，再用同一个 agent 读回它（同秒内无法写出第二篇）。
   const written = await harness.commands[0].handler({
@@ -2016,7 +2039,9 @@ test('/coding memory open loads the newest archived handoff document', async () 
   assert.equal(written.kind, 'success')
   assert.equal(harness.writes.length, 1)
 
+  const injected = []
   const steered = []
+  agent.inject = (message) => injected.push(message)
   agent.steer = (message) => steered.push(message)
 
   const receipt = await harness.commands[0].handler({
@@ -2027,17 +2052,30 @@ test('/coding memory open loads the newest archived handoff document', async () 
   assert.equal(receipt.kind, 'success')
   assert.match(receipt.text, /handoff document loaded:/u)
 
-  assert.equal(steered.length, 1, 'the archived document reaches the live session exactly once')
-  assert.equal(steered[0].source.kind, 'dsh-coding-control')
-  const injected = steered[0].content
+  assert.equal(injected.length, 1, 'the archived document reaches the live session exactly once')
+  assert.equal(steered.length, 0, 'opening an archive never starts a turn of its own')
+  assert.equal(injected[0].source.kind, 'dsh-coding-control')
+  const body = injected[0].content
     .filter((block) => block.type === 'text')
     .map((block) => block.text)
     .join('\n')
-  assert.match(injected, /archived handoff/u)
-  assert.match(injected, /read-only snapshot/u)
-  assert.match(injected, /coding_handoff/u, 'the notice keeps the live record authoritative')
-  assert.match(injected, /# Coding 任务交接文档/u, 'the document body is injected')
-  assert.match(injected, /fix the bug/u)
+  assert.match(body, /archived handoff/u)
+  assert.match(body, /read-only snapshot/u)
+  assert.match(body, /coding_handoff/u, 'the notice keeps the live record authoritative')
+  assert.match(body, /authoritative/u)
+  assert.match(body, /wait for the user's next instruction/u, 'the model is told not to start work by itself')
+  assert.match(body, /# Coding 任务交接文档/u, 'the document body is injected')
+  assert.match(body, /fix the bug/u)
+  for (const kept of ['## 目标', '## 验收标准', '## 交付记录', '## 后续跟进', '## 待答问题', '## 改动文件']) {
+    assert.match(body, new RegExp(kept, 'u'), `${kept} reaches the next request`)
+  }
+  for (const dropped of ['## 任务清单', '## 验证', '## 阶段轨迹', '## 下一轮怎么接']) {
+    assert.doesNotMatch(body, new RegExp(dropped, 'u'), `${dropped} is trimmed from the injected summary`)
+  }
+  assert.match(body, /\.agents[\\/]memory/u, 'the notice names the full document path')
+  assert.match(body, /the full-document path at the end of this message is the only exception/u,
+    'the ban on reading archives names the full document as its only exception')
+  assert.match(body, /only when you need a section that was trimmed/u, 'the full document is only read on demand')
 
   const missing = await harness.commands[0].handler({
     agent,
@@ -2046,7 +2084,109 @@ test('/coding memory open loads the newest archived handoff document', async () 
   })
   assert.equal(missing.kind, 'error')
   assert.match(missing.text, /no handoff document matches/u)
-  assert.equal(steered.length, 1, 'a failed read injects nothing')
+  assert.equal(injected.length, 1, 'a failed read injects nothing')
+})
+
+/** 走完一轮并写出交接文档的会话，供 `/coding memory open` 的用例复用。 */
+async function archivedSession() {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-coding-memory-open-'))
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'fixture', scripts: { test: 'exit 0' } }))
+  const harness = await createHarness({ exitCode: 0 })
+  const agent = makeAgent(dir, harness)
+  await created(harness, agent)
+  await reachPlan(harness, agent)
+  writePlan(harness, agent)
+  await harness.callTool(TOOL.stage, { stage: 'implement' }, agent)
+  await harness.callTool(TOOL.implement, { task: 'fix it' }, agent)
+  await harness.callTool(TOOL.stage, { stage: 'verify' }, agent)
+  const run = await harness.callTool(TOOL.verification, { kind: 'test', scope: 'package' }, agent)
+  assert.equal(run.passed, true, 'the passing check opens deliver')
+  await harness.callTool(TOOL.stage, { stage: 'deliver' }, agent)
+  await harness.callTool(TOOL.handoff, {
+    delivered: 'shipped the flag',
+    followUps: ['harden the parser'],
+    open: ['which default?'],
+  }, agent)
+
+  const written = await harness.commands[0].handler({
+    agent,
+    rawInput: 'memory',
+    signal: new AbortController().signal,
+  })
+  assert.equal(written.kind, 'success', 'the run records one handoff document')
+  return { harness, agent, dir }
+}
+
+test('/coding memory open reports a Host without agent.inject instead of claiming a load', async () => {
+  const { harness, agent } = await archivedSession()
+  const write = harness.writes.at(-1)
+  assert.match(
+    write.target.targetKey,
+    /\.agents[\\/]memory[\\/]\d{8}-\d{6}-[^\\/]+\.md$/u,
+    'the document lives under .agents/memory',
+  )
+
+  // makeAgent 不带注入面：这正是「宿主不提供 agent.inject」的场景。
+  const receipt = await harness.commands[0].handler({
+    agent,
+    rawInput: 'memory open',
+    signal: new AbortController().signal,
+  })
+
+  assert.equal(receipt.kind, 'error')
+  assert.match(receipt.text, /agent\.inject/u, 'the receipt names what the Host is missing')
+  assert.match(receipt.text, /archived handoff document:|handoff/u)
+  assert.match(receipt.text, /\.agents[\\/]memory/u, 'the receipt still names the document to open')
+  assert.doesNotMatch(receipt.text, /handoff document loaded:/u, 'a load that never happened must not read as success')
+  assert.equal(harness.followups.length, 0)
+})
+
+test('opening the archive twice keeps one archived handoff pending', async () => {
+  const { harness, agent } = await archivedSession()
+  const injected = []
+  const removed = []
+  agent.inject = (message) => injected.push(message)
+  agent.inbox = {
+    nextStep: [],
+    remove(id) {
+      removed.push(id)
+      agent.inbox.nextStep = agent.inbox.nextStep.filter((message) => message.id !== id)
+      return true
+    },
+  }
+
+  const first = await harness.commands[0].handler({ agent, rawInput: 'memory open', signal: new AbortController().signal })
+  assert.equal(first.kind, 'success')
+  agent.inbox.nextStep.push(injected[0])
+
+  const second = await harness.commands[0].handler({ agent, rawInput: 'memory open', signal: new AbortController().signal })
+  assert.equal(second.kind, 'success')
+  assert.deepEqual(removed, [injected[0].id], 'the pending copy is removed by its message id')
+  assert.equal(injected.length, 2, 'both opens injected their own summary')
+  assert.equal(agent.inbox.nextStep.length, 0, 'the older summary left the queue')
+  // 假 `inject` 只记录、不入队；这里补上宿主真正的追加，验证队列里只剩最新那一份。
+  agent.inbox.nextStep.push(injected[1])
+  assert.deepEqual(agent.inbox.nextStep.map((message) => message.id), [injected[1].id],
+    'only the newest archived handoff stays pending')
+})
+
+test('a throwing inbox remove never fails the load', async () => {
+  const { harness, agent } = await archivedSession()
+  const injected = []
+  agent.inject = (message) => injected.push(message)
+  const pending = []
+  agent.inbox = { nextStep: pending, remove() { return true } }
+
+  const first = await harness.commands[0].handler({ agent, rawInput: 'memory open', signal: new AbortController().signal })
+  assert.equal(first.kind, 'success')
+  agent.inbox.nextStep.push(injected[0])
+  agent.inbox.remove = () => { throw new Error('boom') }
+
+  const second = await harness.commands[0].handler({ agent, rawInput: 'memory open', signal: new AbortController().signal })
+  assert.equal(second.kind, 'success', 'a failed cleanup is not a failed load')
+  assert.equal(injected.length, 2, 'the second open still injected its summary')
+  assert.deepEqual(agent.inbox.nextStep.map((message) => message.id), [injected[0].id],
+    'a cleanup that throws leaves the pending message where it was')
 })
 
 test('codex refuses implement for a complex task list until the planner ran', async () => {

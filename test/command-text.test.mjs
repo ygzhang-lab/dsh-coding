@@ -29,6 +29,7 @@ const FIXED_FIELDS = [
   'memoryReadFailedAction',
   'memoryMissingFsReadAction',
   'memoryMissingCwdReadAction',
+  'memoryOpenNoInjectAction',
 ]
 
 /** 用一组固定样例参数把每条回执都调一遍，供逐条检查。 */
@@ -242,4 +243,16 @@ test('init 中文关键回执含中文', () => {
   for (const [name, text] of Object.entries(initCalls(zh))) {
     assert.ok(CJK.test(text), `zh.${name}() 应为中文`)
   }
+})
+
+test('宿主不支持被动加载时给出可读原因与处理办法', () => {
+  const zh = commandText('zh')
+  const en = commandText('en')
+
+  assert.ok(zh.memoryOpenNoInjectReason('D:/p/x.md').includes('D:/p/x.md'), '中文原因带上文档路径')
+  assert.ok(en.memoryOpenNoInjectReason('D:/p/x.md').includes('D:/p/x.md'), '英文原因带上文档路径')
+  assert.match(zh.memoryOpenNoInjectAction, /\/coding memory open/u, '中文处理办法指向可重试的命令')
+  assert.match(en.memoryOpenNoInjectAction, /\/coding memory open/u, '英文处理办法指向可重试的命令')
+  assert.doesNotMatch(en.memoryOpenNoInjectReason('D:/p/x.md'), CJK)
+  assert.doesNotMatch(en.memoryOpenNoInjectAction, CJK)
 })
