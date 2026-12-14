@@ -147,7 +147,7 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 配置页（`plugins.bundle.config`）：
 
 - `defaultMode` / `language` / `reasoning` 仍是下拉。三个 worker 模型字段也是下拉，首项固定是「自动（跟随主代理当前模型）」（值 `auto`）。
-- 其余选项来自 Host 的会话模型目录 `ctx.remote.session.modelCatalog()`：`provider/model` 为值，`provider 显示名 · 模型名` 为标签，顺序沿用 Host 的 provider 分组顺序。这份目录就是对话框模型选择器用的那一份——Host 用 `ctx.llm.listModels` 对每个已注册 provider 现取模型，所以 `cordis.patch.yml` 里静态声明、没有 settings profile 的第三方 provider（如 `qianwen-token-plan`）也在其中；旧方案逐个 `discoverModels` 枚举 provider，对这类 provider 必然拿不到模型。
+- 其余选项来自 Host 的模型目录 `ctx.remote.models.catalog()`：`provider/model` 为值，`provider 显示名 · 模型名` 为标签，顺序沿用 Host 的 provider 分组顺序。这份目录就是对话框模型选择器用的那一份——Host 用 `ctx.llm.listModels` 对每个已注册 provider 现取模型，所以 `cordis.patch.yml` 里静态声明、没有 settings profile 的第三方 provider（如 `qianwen-token-plan`）也在其中；旧方案逐个 `discoverModels` 枚举 provider，对这类 provider 必然拿不到模型。
 - `catalog.failures` 显示为页面顶部诊断；空目录或 Remote 缺失时显示错误与「重新加载模型」。
 - `auto` 不参与模型目录校验，不需要在列表里找到这一项。手选的具体路由不在目录里时，保留一项并标注「不在当前模型列表」。保存校验只看 `auto` 或合法 `provider/model` 格式。
 - 恢复默认只回填 `defaultMode`、三个模型（回填 `auto`）、`language`、`reasoning`（`DEFAULT_DRAFT`），不自动保存。

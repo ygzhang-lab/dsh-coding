@@ -2,6 +2,35 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
+## 0.2.0（未发布）
+
+`package.json` 版本为 `0.2.0`，未打标签、未发布。本版把插件的目标宿主从 DSH 0.2.2-rc.5 升级到 0.3.0-rc.1：依赖与 Node 下限对齐宿主，修复两处在真实 0.3.0 宿主上会直接破坏生产的接口变更（阶段工具表推导、配置页模型目录），并把隔离宿主探针的工具列表改用 `getAll`、事件写入统一为批量签名。目标宿主跨过 0.2.x，按语义化版本升 minor。
+
+### 破坏性变更
+
+- 目标宿主改为 DSH `0.3.0-rc.1`：`engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0`，`peerDependencies` 里的 `@deepseek-ai/dsh-*` 同步为 `>=0.3.0-rc.1 <0.4.0`，不再支持 0.2.x 宿主。
+- Node 下限提到 `^24.22.3 || >=26.13.1`，与 `@deepseek-ai/dsh@0.3.0-rc.1` 的 `engines` 一致；旧范围 `24.9.0` 起的机器需先升级 Node。
+- 基础依赖对齐宿主：`@deepseek-ai/cordis` 4.2.0（peer 仍为 `>=4.2.0 <5`）、`@deepseek-ai/schemastery` `^3.20.0`、`react` `^19.3.1` 与 `@types/react` `^19.3.3`（开发依赖）；`@types/node` `^24.19.5`、`esbuild` `^0.28.2` 同步升级。
+- 插件自身 API 未新增；与 0.2.x 宿主不兼容的部分按上一条的宿主约束表达，不存在「同一份产物同时支持两个宿主」的兼容层。
+
+### 变更
+
+- 契约表与版本要求同步：`src/AGENTS.md` 的 DSH 契约表按 0.3.0-rc.1 的实际契约重写，`README.md` 与根 `AGENTS.md` 不再把 0.2.2-rc.5 作为目标版本。
+- 新增 [docs/UPGRADE-0.3.0.md](UPGRADE-0.3.0.md)：逐项记录插件用到的每个宿主服务与 API 的契约审计（兼容 / 变更 / 修复）与证据来源。
+- 新增 [docs/PRODUCTION-FIX.md](PRODUCTION-FIX.md)：记录生产环境的修复步骤、验证方式与回滚方案。
+
+### 修复
+
+- 阶段工具表推导不再抛 `TypeError`：0.3.0 移除了 `ctx.tools.view()` 与 `ctx.tools.schemas()`（真机 `typeof` 均为 `undefined`），旧实现在每一步都抛 `schemas is not a function`，implement 阶段也不再裁剪工具表。现在改为 `ctx.tools.getAll()`（未受限的全局定义）与 `ctx.tools.getAll(agent)`（当前限制放行的定义）取并集（`src/preset.ts` 的 `restrictableTools`），裁剪与 guard 的双层语义不变。
+- 配置页模型下拉恢复可用：0.3.0 移除了 `ctx.remote.session.modelCatalog()`，模型目录改由 `ctx.remote.models.catalog()` 提供（返回同样的 `{ok, value, error}` 信封）。`src/client/index.ts`、`src/client/config-page.ts` 改为读 `remote.models.catalog`，inject 里的 `'remote.session'` 改为 `'remote.models'`。
+- 隔离挂载探针适配 0.3.0（`scripts/mount-probe.mjs`）：工具列表改用 `ctx.tools.getAll(agent)`；`Session.append` 统一改用批量签名 `[['agent-preset/selected', {...}]]`（0.2.2-rc.5 与 0.3.0-rc.1 都同时支持批量与单事件两个重载，这里是整理，不是签名变更）。
+
+### 测试
+
+- 测试总数 343，全部通过（Node v24.22.3 下 `pnpm typecheck`、`pnpm build`、`pnpm test` 全绿，测试跑构建产物 `lib/*.js`）。
+- 在 `/tmp` 独立安装 `@deepseek-ai/dsh@0.3.0-rc.1` 并用临时 `DSH_HOME` 运行 `scripts/mount-probe.mjs`，退出码 0，输出包含 `MOUNT OK`、`prompt context coding:language`、`projection dshCodingStage`、`settings namespace: dsh-coding` 与 31 个工具。
+- 本机桌面 App 仍是 0.2.2-rc.5，本次未做覆盖安装，因此桌面 App 不能作为 0.3.0 的运行验证；残留风险与处理办法见 [docs/PRODUCTION-FIX.md](PRODUCTION-FIX.md)。
+
 ## 0.1.2（2026-12-01）
 
 对应标签 `v0.1.2`；`package.json` 版本为 `0.1.2`。本版修复 worker 派发失败的汇报与 `/coding memory` 系列问题（空记录拒写、空快照遮挡、被动加载文案、缺 `agent.inject` 静默成功、重复注入、裁剪丢章节），并降低 planner 报告因 JSON 非法失败的风险。

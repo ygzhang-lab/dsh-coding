@@ -122,7 +122,7 @@ Coding 会话里有两个可视化出口，都只读，数据来自持久会话�
 
 ## 安装
 
-环境要求：Node.js ≥ 24.9.0（与 `package.json` 的 `engines.node` 一致；DSH 0.2.2-rc.5 内置 Node 24.21.0，满足该下限）、DSH ≥ 0.2.2-rc.5、pnpm 12+。
+环境要求：Node.js `^24.22.3 || >=26.13.1`（与 `package.json` 的 `engines.node` 及 DSH 0.3.0-rc.1 的 `engines` 一致；`.node-version` 锁定 24.22.3）、DSH `>=0.3.0-rc.1 <0.4.0`、pnpm 12+。
 
 插件市场 / **插件** 页面：**添加插件** → 输入 `dsh-coding`（或本地目录绝对路径）。
 
