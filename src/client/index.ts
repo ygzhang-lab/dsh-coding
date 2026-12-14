@@ -44,7 +44,7 @@ export const NS = 'dsh-coding'
 const PACKAGE_NAME = 'dsh-coding'
 
 /** Client services this half needs before it can register anything. */
-export const inject = ['slots', 'locale', 'uiConversation', 'configForms', 'remote', 'remote.commands', 'remote.session']
+export const inject = ['slots', 'locale', 'uiConversation', 'configForms', 'remote', 'remote.commands', 'remote.models']
 
 /** The slice of the commands Remote the turn card calls. */
 interface CommandRemote {
@@ -80,18 +80,18 @@ export function apply(ctx: ClientContext): void {
   // third-party provider declared statically in a patch config is listed too.
   // Resolve the namespace lazily: the page reads its catalog when it opens, and
   // a late-arriving service must never keep this bundle from registering.
-  const sessionRemote: ModelCatalogRemote = {
-    modelCatalog: () => {
+  const modelsRemote: ModelCatalogRemote = {
+    catalog: () => {
       // 读命名空间本身也可能抛错（服务尚未挂载）：统一转成 rejected Promise，
       // 页面的 effect 只按目录加载失败处理，不影响其它槽位。
       try {
-        const session = (ctx as unknown as { remote?: { session?: ModelCatalogRemote } }).remote?.session
-        if (typeof session?.modelCatalog !== 'function') {
-          return Promise.reject(new Error('The Host does not expose the session model catalog Remote.'))
+        const models = (ctx as unknown as { remote?: { models?: ModelCatalogRemote } }).remote?.models
+        if (typeof models?.catalog !== 'function') {
+          return Promise.reject(new Error('The Host does not expose the model catalog Remote.'))
         }
-        return session.modelCatalog()
+        return models.catalog()
       } catch {
-        return Promise.reject(new Error('The Host does not expose the session model catalog Remote.'))
+        return Promise.reject(new Error('The Host does not expose the model catalog Remote.'))
       }
     },
   }
@@ -166,8 +166,8 @@ export function apply(ctx: ClientContext): void {
     : h(CodingConfigPage, {
       ...props,
       form,
-      // 模型下拉读 `ctx.remote.session.modelCatalog`，与 composer 用同一份目录。
-      remote: sessionRemote,
+      // 模型下拉读 `ctx.remote.models.catalog`，与 composer 用同一份目录。
+      remote: modelsRemote,
       t: props.t ?? translate,
     })
   ctx.effect(() => slots.inject('plugins.bundle.config', () => slots.register({

@@ -158,9 +158,9 @@ export interface ModelCatalogValue {
   readonly failures?: readonly ModelCatalogFailure[]
 }
 
-/** The slice of `ctx.remote.session` this page reads. */
+/** The slice of `ctx.remote.models` this page reads. */
 export interface ModelCatalogRemote {
-  modelCatalog?(): Promise<RemoteResultLike<ModelCatalogValue>>
+  catalog?(): Promise<RemoteResultLike<ModelCatalogValue>>
 }
 
 /** Draft built from the accepted Host value. */
@@ -201,12 +201,12 @@ function messageOf(error: unknown): string {
  */
 export async function loadModelOptions(remote: ModelCatalogRemote | undefined): Promise<ModelCatalog> {
   // Keep the receiver: the Host's Remote methods may read `this`.
-  const modelCatalog = remote?.modelCatalog?.bind(remote)
-  if (modelCatalog === undefined) {
-    throw new Error('The Host does not expose the session model catalog Remote.')
+  const catalog = remote?.catalog?.bind(remote)
+  if (catalog === undefined) {
+    throw new Error('The Host does not expose the model catalog Remote.')
   }
 
-  const result = await modelCatalog()
+  const result = await catalog()
   const value = result.ok === true ? result.value : undefined
   if (typeof value !== 'object' || value === null) {
     throw new Error(result.error?.message || 'Could not read the configured model catalog.')
