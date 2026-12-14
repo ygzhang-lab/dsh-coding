@@ -18,7 +18,7 @@
 - 契约表与版本要求同步：`src/AGENTS.md` 的 DSH 契约表按 0.3.0-rc.1 的实际契约重写，`README.md` 与根 `AGENTS.md` 不再把 0.2.2-rc.5 作为目标版本。
 - 新增 [docs/UPGRADE-0.3.0.md](UPGRADE-0.3.0.md)：逐项记录插件用到的每个宿主服务与 API 的契约审计（兼容 / 变更 / 修复）与证据来源。
 - 新增 [docs/PRODUCTION-FIX.md](PRODUCTION-FIX.md)：记录生产环境的修复步骤、验证方式与回滚方案。
-- 发布改为 GitHub Actions 自动发布（`.github/workflows/publish.yml`）：GitHub Release 发布时用 npm Trusted Publishing（OIDC）与 provenance 发布，仓库不保存 npm token；本机 `pnpm publish` 不再作为发布入口。
+- 发布改为 GitHub Actions 自动发布（`.github/workflows/publish.yml`）：GitHub Release 发布时用 npm Trusted Publishing（OIDC）与 provenance 发布，仓库不保存 npm token；工作流校验版本与标签一致、跑类型检查 / 构建 / 测试、检查构建产物与打包清单、确认该版本未发布过，含预发布标识的版本以 `next` 标签发布、正式版走 `latest`；本机 `pnpm publish` 不再作为发布入口。
 
 ### 修复
 
