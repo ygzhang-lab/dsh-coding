@@ -73,11 +73,17 @@ pnpm test        # 先 build，再 node --test test/*.test.mjs
 
 ## 4. 发布
 
-```bash
-pnpm typecheck && pnpm build && pnpm test
-pnpm pack --dry-run   # 检查 files 是否包含 lib/locale/docs/icon/patch
-pnpm publish          # prepublishOnly 会再跑一遍 typecheck/build/test
-```
+发布由 GitHub Actions 完成：`.github/workflows/publish.yml` 在 GitHub Release 发布（`release: published`）时自动把包发到 npm，使用 npm Trusted Publishing（OIDC）并生成 provenance，仓库不保存 npm token；本机不再执行 `pnpm publish`。只推 tag 不会触发发布。
+
+发版步骤：
+
+1. 提升 `package.json` 的 `version`，在 `docs/CHANGELOG.md` 写对应小节。
+2. 本地自检：`pnpm typecheck && pnpm build && pnpm test`，再 `pnpm pack --dry-run` 确认 `files` 清单（lib/locale/docs/icon/patch）。
+3. 提交并推送 `main`。
+4. 打标签并推送：`git tag v<version> && git push origin v<version>`。
+5. 在 GitHub 用该标签创建 Release 并发布（不要存草稿）：工作流会校验 `package.json` 版本与标签一致、跑检查（含构建产物存在性）、确认该版本未发布过，然后 `npm publish --provenance` 发布；含预发布标识的版本（如 `0.3.0-rc.1`）会以 `next` 标签发布，正式版走默认 `latest`。也可在 Actions 页对 `publish.yml` 手动 `workflow_dispatch`（跳过标签校验，仍会检查版本未发布）。
+
+npm 侧一次性配置（维护者）：npmjs.com → 包 `dsh-coding` → Settings → Trusted Publisher → GitHub Actions，owner `ygzhang-lab`、repo `dsh-coding`、workflow `publish.yml`、environment 留空（工作流不声明 environment）。仓库不需要配置 `NPM_TOKEN`/`NODE_AUTH_TOKEN` secret；本机 `prepublishOnly` 仍保留，仅在有人手动发布时兜底跑检查。
 
 本地安装调试：把工作区挂进正在用的 profile（默认 `desktop`）**照 [scripts/AGENTS.md](scripts/AGENTS.md) 的「本地 profile 挂载」三步做**——`link:` 依赖 + `dsh.profile.bundles` + `node_modules` 软链；profile 配置由 HMR 监听，改完自动重组合；改 `lib/` 里的代码后要重启。`desktop` profile 被 App 独占，CLI 的 `dsh plugin --profile desktop ...` 会拒绝执行，不要在这上面绕路；也不要去逆向 `app.asar` 的安装实现。同一路径的 `link:` 不需要「先移除再安装」，重组合/重载即可换到新产物。
 

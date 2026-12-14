@@ -1,0 +1,71 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  # 固定分组：release（tag ref）与 workflow_dispatch（branch ref）共用同一把锁，避免并发发布
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.16.1
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+      - name: 校验发布版本与标签一致
+        if: github.event_name == 'release'
+        run: |
+          package_version="$(node -p "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$package_version" != "$tag_version" ]; then
+            echo "::error::package.json 版本 $package_version 与发布标签 $GITHUB_REF_NAME 不一致"
+            exit 1
+          fi
+      - name: 类型检查
+        run: pnpm typecheck
+      - name: 构建与测试
+        run: pnpm test
+      - name: 检查打包清单
+        run: |
+          # 产物由上一步 pnpm test 内部的 build 生成；pack 对缺失文件不报错，这里显式兜住
+          for f in lib/index.js lib/preset.js lib/editor.js lib/verifier.js lib/client.js cordis.patch.yml locale/zh.json locale/en.json; do
+            if [ ! -f "$f" ]; then
+              echo "::error::缺少构建产物 $f"
+              exit 1
+            fi
+          done
+          pnpm pack --dry-run
+      - name: 确认版本尚未发布
+        run: |
+          package_version="$(node -p "require('./package.json').version")"
+          if npm view "dsh-coding@${package_version}" version >/dev/null 2>&1; then
+            echo "::error::dsh-coding@${package_version} 已发布，请先提升 package.json 版本"
+            exit 1
+          fi
+      - name: 发布到 npm
+        run: |
+          # npm 对含预发布标识的版本强制要求显式 --tag，否则直接报错；正式版走默认 latest
+          package_version="$(node -p "require('./package.json').version")"
+          case "$package_version" in
+            *-*) npm publish --provenance --access public --ignore-scripts --tag next ;;
+            *) npm publish --provenance --access public --ignore-scripts ;;
+          esac
