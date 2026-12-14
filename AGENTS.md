@@ -81,7 +81,7 @@ pnpm test        # 先 build，再 node --test test/*.test.mjs
 2. 本地自检：`pnpm typecheck && pnpm build && pnpm test`，再 `pnpm pack --dry-run` 确认 `files` 清单（lib/locale/docs/icon/patch）。
 3. 提交并推送 `main`。
 4. 打标签并推送：`git tag v<version> && git push origin v<version>`。
-5. 在 GitHub 用该标签创建 Release 并发布（不要存草稿）：工作流会校验 `package.json` 版本与标签一致、跑检查（含构建产物存在性）、确认该版本未发布过，然后 `npm publish --provenance` 发布；含预发布标识的版本（如 `0.3.0-rc.1`）会以 `next` 标签发布，正式版走默认 `latest`。也可在 Actions 页对 `publish.yml` 手动 `workflow_dispatch`（跳过标签校验，仍会检查版本未发布）；手动触发默认勾选 `dry_run`，此时只跑检查并执行 `npm publish --dry-run`，不会真正发布。
+5. 在 GitHub 用该标签创建 Release 并发布（不要存草稿）：工作流会校验 `package.json` 版本与标签一致、跑检查（含构建产物存在性）、确认该版本未发布过，然后 `npm publish --provenance` 发布；含预发布标识的版本（如 `0.3.0-rc.1`）会以 `next` 标签发布，正式版走默认 `latest`。也可在 Actions 页对 `publish.yml` 手动 `workflow_dispatch`（跳过标签校验，仍会检查版本未发布）；手动触发默认勾选 `dry_run`，此时只跑到打包检查为止（跳过版本存在性检查与发布步骤），用于验证工作流本身。
 
 npm 侧一次性配置（维护者）：npmjs.com → 包 `dsh-coding` → Settings → Trusted Publisher → GitHub Actions，owner `ygzhang-lab`、repo `dsh-coding`、workflow `publish.yml`、environment 留空（工作流不声明 environment）。仓库不需要配置 `NPM_TOKEN`/`NODE_AUTH_TOKEN` secret；本机 `prepublishOnly` 仍保留，仅在有人手动发布时兜底跑检查。
 

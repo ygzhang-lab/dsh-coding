@@ -251,7 +251,7 @@ pnpm test          # 先 build，再跑 node --test
 
 1. 提升 `package.json` 的 `version`，在 [更新日志](docs/CHANGELOG.md) 写对应小节，提交并推送 `main`。
 2. 打标签并推送：`git tag v<version> && git push origin v<version>`。
-3. 在 GitHub 用该标签创建 Release 并发布：`.github/workflows/publish.yml` 会校验版本与标签一致、跑类型检查 / 构建 / 测试、检查构建产物与打包清单、确认该版本未发布过，再用 npm Trusted Publishing（OIDC）发布并生成 provenance；仓库不保存 npm token。含预发布标识的版本（如 `0.3.0-rc.1`）以 `next` 标签发布，正式版走默认 `latest`。也可在 Actions 页手动 `workflow_dispatch`（默认 `dry_run`，只验证不发布）。
+3. 在 GitHub 用该标签创建 Release 并发布：`.github/workflows/publish.yml` 会校验版本与标签一致、跑类型检查 / 构建 / 测试、检查构建产物与打包清单、确认该版本未发布过，再用 npm Trusted Publishing（OIDC）发布并生成 provenance；仓库不保存 npm token。含预发布标识的版本（如 `0.3.0-rc.1`）以 `next` 标签发布，正式版走默认 `latest`。也可在 Actions 页手动 `workflow_dispatch`（默认 `dry_run`，只跑到打包检查、不发布）。
 
 npm 侧一次性配置：npmjs.com → 包 `dsh-coding` → Settings → Trusted Publisher → GitHub Actions，owner `ygzhang-lab`、repo `dsh-coding`、workflow `publish.yml`、environment 留空。更细的维护者说明见 [AGENTS.md](AGENTS.md) 的「发布」一节。
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 只跑检查与打包，不真正发布
+        description: 只跑到打包检查为止，不执行发布步骤
         type: boolean
         default: true
 
@@ -68,17 +68,12 @@ jobs:
             exit 1
           fi
       - name: 发布到 npm
-        env:
-          # release 事件没有 inputs，表达式取空值 → false，走正式发布路径
-          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        # npm publish --dry-run 仍会做版本冲突检查，对已发布的版本会直接报错，所以 dry_run 时整步跳过
+        if: inputs.dry_run != true
         run: |
           # npm 对含预发布标识的版本强制要求显式 --tag，否则直接报错；正式版走默认 latest
           package_version="$(node -p "require('./package.json').version")"
-          extra=""
-          if [ "$DRY_RUN" = "true" ]; then
-            extra="--dry-run"
-          fi
           case "$package_version" in
-            *-*) npm publish --provenance --access public --ignore-scripts --tag next $extra ;;
-            *) npm publish --provenance --access public --ignore-scripts $extra ;;
+            *-*) npm publish --provenance --access public --ignore-scripts --tag next ;;
+            *) npm publish --provenance --access public --ignore-scripts ;;
           esac
