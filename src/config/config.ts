@@ -56,7 +56,7 @@ export interface CodingConfig {
    */
   readonly verifyWorkerModel: string
   /**
-   * Route of the planner worker (pro model). Required: either `auto` (follow
+   * Route of the planner worker. Required: either `auto` (follow
    * the lead's current model at dispatch) or a concrete `provider/model` route.
    */
   readonly plannerWorkerModel: string
@@ -164,7 +164,7 @@ export const configJsonSchema = {
     plannerWorkerModel: {
       type: 'string',
       pattern: '^(auto|[^/\\s]+/[^/\\s]+)$',
-      description: '`auto` follows the lead\'s current model at dispatch; otherwise a provider/model route for the planner worker (pro model); never inherited from the lead.',
+      description: '`auto` follows the lead\'s current model at dispatch; otherwise a provider/model route for the planner worker; never inherited from the lead.',
     },
     requirePlanner: {
       type: 'string',

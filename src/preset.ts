@@ -1178,13 +1178,14 @@ export async function apply(ctx: any): Promise<void> {
       },
       delivered: {
         type: 'string' as const,
-        description: '一条紧凑的交付记录：交付了什么、改了哪些文件、跑了哪个检查；覆盖已记录的交付。'
-          + '在 deliver 阶段写入，下一轮对话与重开会话都读它。',
+        description: 'A compact delivery record: what was delivered, which files changed, and which check '
+          + 'proved it; overwrites the recorded delivery. Write it in the deliver stage; the next turn and '
+          + 'a resumed session read it.',
       },
       followUps: {
         type: 'array' as const,
         items: { type: 'string' as const },
-        description: '残余风险或后续跟进项；追加。',
+        description: 'Residual risks or follow-up items; appended.',
       },
       reset: {
         type: 'boolean' as const,
@@ -1588,7 +1589,8 @@ export async function apply(ctx: any): Promise<void> {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: TOOL.plan,
     description: [
-      'Delegate requirement analysis and sub-task planning to the planner worker (pro model).',
+      'Delegate requirement analysis and sub-task planning to the planner worker (the configured planner route; '
+        + '`auto` follows the lead\'s current model at dispatch).',
       'The worker explores the workspace read-only and returns a list of single-purpose sub-tasks;',
       'it cannot edit files, run a shell, or delegate further. Available only in the plan stage.',
       'After it returns, call todo_write with one pending item per task, then advance to implement.',

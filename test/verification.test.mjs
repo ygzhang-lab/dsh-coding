@@ -193,4 +193,6 @@ test('full resolves the repository root even when .git is a directory', async ()
 
   const targeted = await resolveVerification(CONFIG, join(root, 'packages', 'a'), 'test', 'targeted')
   assert.equal(targeted.cwd, join(root, 'packages', 'a'), 'targeted stays on the nearest package')
+  const pkg = await resolveVerification(CONFIG, join(root, 'packages', 'a'), 'test', 'package')
+  assert.equal(targeted.command, pkg.command, 'without a targeted override both scopes run the package command')
 })

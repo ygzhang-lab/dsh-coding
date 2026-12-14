@@ -121,7 +121,9 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 `run_verification({ kind, scope })` 分五步：
 
 1. 解析命令：先看配置 `verificationCommands["<kind>:<scope>"]` → `["<kind>"]`；否则从最近的 `package.json` 的 scripts 按 `test / build / lint / typecheck` 候选挑选，并按 lockfile 判断包管理器（pnpm / npm / yarn / bun）。
-2. 确定目录：`targeted` 与 `package` 用最近的包目录，`full` 用仓库根目录。
+2. 确定目录：`targeted` 与 `package` 用最近的包目录，`full` 用仓库根目录。`targeted` 只有配置了
+   `verificationCommands["<kind>:targeted"]` 时才比 `package` 更窄；未配置时两者是同一命令，
+   不要连续跑两次。
 3. 执行：经 `ctx.subprocess.spawn()` 运行，不硬编码本地执行路径；输出按上限收集。
 4. 结构化结果：`passed`、`command`、`exitCode`、`durationMs`、`failedTests`、`errors`、`output`，写入状态机。
 5. 回流：失败时 `tools/post-execute` 追加「验证失败 / 回到实现阶段修复」，`coding_stage(deliver)` 与 `agent/pre-step` 据此拦截。
@@ -218,6 +220,11 @@ worker 派发带 `agentOptions.reasoningEffort`：implement worker 固定 low；
 | 交接记录     | `src/core/handoff.ts`                | 跨阶段、跨轮、跨重启       | 模型经 `coding_handoff` 写、运行时按 worker 报告并入；随 checkpoint 持久化，有界                                         |
 | 结构化任务单 | `todo_write` 产生的 `todo/write` 事件 | 单个会话的 plan / implement | 事件折叠进内存态 `state.plan`，进度又由 checkpoint 的 `planItems` / `openPlanItems` 进入投影                              |
 | worker 报告  | `outputSchema` + `asWorkerReport`    | 一次派发                   | 校验后写回交接记录（或验证记录）与 `state.worker`，再进入下一步的契约                                                     |
+
+结构化任务单还有一层运行时提醒：Coding 预设的 `tool-todo` 配置启用了 `reminder`（每 16 个
+assistant step 一次、单条上限 4096 字符）。它只在 `todo_write` 对该 agent 可见时注入一条
+`todo-reminder` 来源的清单核对提醒，不改变 `state.plan` 的折叠逻辑，也不参与门禁判定；作用
+是让模型在连续多步没有更新清单时重新对齐进度，避免 implement 门禁读到过期的任务单。
 
 阶段之间：契约分「整段」与「提醒」两种注入，由 `needsFullContract` 判定。整段契约在上述载体变化时注入：mode 或 stage 变了、交接记录被写过（`handoffRevision` 变化）、上一步的门禁拒绝要带到下一步，以及每隔 `CONTRACT_REFRESH_STEPS`（20）步兜底重发一次（防止压缩把历史里的规则吃掉）。其余步只注入 `stageReminder`：阶段路径 + 当前 stage + `statusLine`，`auto` 模式再多一行「还没选工作流」的待决提示。原因是 DSH 会把会话历史在后续每一步重发——整段契约一旦写进历史就一直在，逐步重复只会让它被反复计费；而真正会变的只有状态行。压缩（`compaction/summary`）会遮蔽更早的历史，可能把整段契约一起吃掉，所以收到该事件时把 `contractAge` 置满，下一步强制整段重发，而不是等 20 步的兜底。跨阶段带过去的仍只有交接记录——模型写进 `coding_handoff` 的内容经 `handoffDigestForStep` 进入整段注入的 `## Handoff` 段（任务单已由 `todo_write` / `delegate_plan` 的结果给过、摘要不再重复；已改文件保留在摘要里，交付阶段要据此写出文件清单，压缩后尤其需要）。
 

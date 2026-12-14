@@ -2,6 +2,22 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
+## 0.2.1（2026-12-15）
+
+对应标签 `v0.2.1`；`package.json` 版本为 `0.2.1`。本版是 0.3.0 适配后的行为微调：启用 `todo_write` 的清单提醒，修正模型可见的 planner 路由与交付记录文案，并说明 `targeted` 与 `package` 默认是同一命令，避免重复验证。不新增 `CodingConfig` 字段、Session 事件或 worker 预设；只调整预设内的 `tool-todo` 配置。
+
+### 变更
+
+- Coding 预设的 `tool-todo` 启用 `reminder`：`enabled: true`、`intervalSteps: 16`、`maxReminderChars: 4096`。任务单连续 16 个 assistant step 未更新时注入一条 `todo-reminder` 核对提醒；它只在 `todo_write` 对该 agent 可见时出现，不改变 `state.plan` 的折叠与阶段门禁。
+- `delegate_plan` 的说明、planner 门禁的拒绝原因与 `plannerWorkerModel` 的配置说明不再写死“pro model”，改为“配置的 planner 路由；`auto` 在派发时跟随主代理当前模型”。
+- `coding_handoff` 的 `delivered` / `followUps` 参数描述由中文改为英文，与模型面向文本保持英文的约定一致；中英命令回执不受影响。
+- verify 契约与 `docs/DETAIL.md` 明确 `targeted` 与 `package` 默认解析到同一命令与目录，只有配置了 `verificationCommands["<kind>:targeted"]` 时 `targeted` 才更窄；契约要求二者只跑一个。
+
+### 测试
+
+- 测试总数 344，全部通过（`pnpm typecheck`、`pnpm build`、`pnpm test`，测试跑构建产物 `lib/*.js`）。
+- 新增断言：补丁里的 `tool-todo.reminder` 配置；`coding_handoff` 所有参数描述不含中文、`delegate_plan` 说明含配置路由且不含“pro model”；verify 契约含 “same command as package” 与 “run one, not both”；planner 门禁拒绝原因不含“pro model”；`targeted` 与 `package` 在无覆盖时解析出相同命令。
+
 ## 0.2.0（2026-12-15）
 
 对应标签 `v0.2.0`；`package.json` 版本为 `0.2.0`。本版把插件的目标宿主从 DSH 0.2.2-rc.5 升级到 0.3.0-rc.1：依赖与 Node 下限对齐宿主，修复两处在真实 0.3.0 宿主上会直接破坏生产的接口变更（阶段工具表推导、配置页模型目录），并把隔离宿主探针的工具列表改用 `getAll`、事件写入统一为批量签名。目标宿主跨过 0.2.x，按语义化版本升 minor。

@@ -168,7 +168,8 @@ export async function resolveVerification(
   const packageRoot = await nearestWith(cwd, 'package.json')
   // `full` proves the change at repository scale: resolve the script from the
   // repository root and run it there. `targeted` / `package` stay on the
-  // nearest package root.
+  // nearest package root, so they resolve the same command unless a
+  // `verificationCommands["<kind>:targeted"]` override makes `targeted` narrower.
   const manifestRoot = scope === 'full' ? repoRoot ?? packageRoot : packageRoot
   const runDir = manifestRoot ?? cwd
   const configured = configuredCommand(config, kind, scope)

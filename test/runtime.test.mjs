@@ -959,6 +959,22 @@ test('a step that changed nothing gets the reminder instead of the whole contrac
   assert.match(afterHandoff, /decisions: reuse the existing flag/)
 })
 
+test('model-facing Coding tool text is English and the planner route is not pro-only', async () => {
+  const harness = await createHarness()
+  const handoff = harness.tools.get(TOOL.handoff)
+  for (const [name, parameter] of Object.entries(handoff.parameters)) {
+    assert.doesNotMatch(
+      parameter.description ?? '',
+      /[\u4e00-\u9fff]/u,
+      `coding_handoff.${name} description must stay English`,
+    )
+  }
+  const plan = harness.tools.get(TOOL.plan)
+  assert.match(plan.description, /configured planner route/i)
+  assert.match(plan.description, /follows the lead's current model/i)
+  assert.doesNotMatch(plan.description, /pro model/i)
+})
+
 test('a compaction makes the next step restate the stage rules', async () => {
   const harness = await createHarness()
   const agent = makeAgent(process.cwd(), harness)
@@ -1744,7 +1760,7 @@ test('pre-step classifies the admitted request and writes the model effort', asy
   assert.equal(selection.current.reasoningEffort, 'high')
 })
 
-test('delegate_plan dispatches the planner preset with the pro route and returns tasks', async () => {
+test('delegate_plan dispatches the planner preset with the configured route and returns tasks', async () => {
   const harness = await createHarness()
   const agent = makeAgent(process.cwd(), harness)
   await created(harness, agent)

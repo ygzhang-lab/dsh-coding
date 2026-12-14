@@ -203,6 +203,7 @@ test('codex requires the planner for a complex task list', () => {
   const refused = checkAdvance(current, 'implement')
   assert.equal(refused.ok, false)
   assert.match(refused.reason, /delegate_plan/)
+  assert.doesNotMatch(refused.reason, /pro model/, 'the refusal names the configured route, not a fixed pro model')
 
   // A small single-file change (three items or fewer) skips the gate.
   current.plan = complexPlan(['a', 'b', 'c'])
@@ -310,6 +311,8 @@ test('the verify contract points at run_verification and rules out shell evidenc
     verify.includes("run_verification({ kind: 'test', scope: 'package' })"),
     'the verify contract spells out one copyable call',
   )
+  assert.match(verify, /same command as `package`/u, 'the verify contract says targeted falls back to package')
+  assert.match(verify, /run one, not both/u, 'the verify contract forbids running targeted and package twice')
   assert.match(verify, /shell/i, 'the verify contract says what the shell is for')
   assert.match(verify, /do not count|evidence/i, 'the verify contract rules the shell out of the evidence')
 })

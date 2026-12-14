@@ -96,6 +96,13 @@
             name: "@deepseek-ai/dsh-tool-todo"
             config:
               allowParallelInProgress: true
+              # 任务单长期未更新时注入一条核对提醒（DSH 0.3.0 的 todo reminder）。
+              # 默认 64 个 assistant step 对编程会话太迟钝；16 步、4096 字符只够
+              # 提醒模型把 state.plan 与实际进度对齐，不改变门禁判定。
+              reminder:
+                enabled: true
+                intervalSteps: 16
+                maxReminderChars: 4096
           - id: tool-web
             name: "@deepseek-ai/dsh-tool-web"
             config:

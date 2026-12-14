@@ -312,14 +312,16 @@ export function checkAdvance(state: CodingState, target: CodingStage, options: A
     }
   }
   // 可机器验证的复杂度判据只有一条：任务单超过三条。这个规模在 codex 下必须
-  // 先让 planner worker（pro 模型）勘探并拆分任务；派发失败也算尝试。
+  // 先让 planner worker（配置的 planner 路由，auto 时跟随主代理）勘探并拆分任务；
+  // 派发失败也算尝试。
   if (target === 'implement' && plannerGateOpen(state, options)) {
     const items = state.plan?.items.length ?? 0
     return {
       ok: false,
       reason:
         `the task list has ${items} items, which is complex enough to plan with the planner worker: `
-        + 'call delegate_plan in the plan stage (pro model) first, then write the task list from its sub-tasks. '
+        + 'call delegate_plan in the plan stage (the configured planner route; auto follows the lead\'s current model) '
+        + 'first, then write the task list from its sub-tasks. '
         + 'A dispatch that fails still opens this gate, so fix the route and retry once. '
         + 'A small single-file change needs three items or fewer and skips this gate.',
     }

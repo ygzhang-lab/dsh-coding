@@ -36,9 +36,10 @@ DSH Coding 是 DSH 的工程化任务编程智能体插件，Codex 五段式契�
 | 模型分工           | 三个 worker 字段默认 `auto` 跟随主代理当前模型，也可分别填 `provider/model`，例如 Pro 勘探 + Flash 干活。                                                |
 | 推理分级           | 需求 / 规划 / 验证按配置、自动分类或会话选择；implement 固定 low、deliver 正常 low（BLOCKED/失败 high，最高 high）；每轮重新计算，worker 派发同带 `reasoningEffort`。 |
 | planner 门禁       | `requirePlanner` 默认 `complex`，任务单严格大于三条时 codex 必须先派发 `delegate_plan`；失败也算一次尝试；planner 为 `auto` 时跳过。                     |
+| 任务单提醒         | Coding 预设启用 `tool-todo` 的 `reminder`：任务单连续 16 个 assistant step 未更新时注入一条核对提醒，提醒模型把清单与实际进度对齐；不改变 `state.plan` 的折叠与门禁判定。 |
 | 有界交接           | goal / constraints / acceptance / decisions / findings / open / tasks / changes / delivered / followUps 随 checkpoint 持久化，注入 worker 时按角色裁剪。 |
 | 上下文预算         | 历史按步累积并重发，所以阶段契约只在 mode / stage / 交接记录变化时整段注入（其余步一行状态提醒，每 20 步兜底重发），并默认开启自动压缩（路由窗口约三分之二触发；阈值越高压缩次数越少、历史重写越少，代价是单次 prompt 更大）；阶段与验证状态在 checkpoint / 投影里，压缩不影响门禁。 |
-| 语义化验证         | `run_verification` 从 manifest 探测命令与包管理器（pnpm / npm / yarn / bun），命令级超时 `verificationTimeoutMs`。                                       |
+| 语义化验证         | `run_verification` 从 manifest 探测命令与包管理器（pnpm / npm / yarn / bun），命令级超时 `verificationTimeoutMs`；`targeted` 与 `package` 默认同一命令，只有配置 `verificationCommands["<kind>:targeted"]` 时才更窄。 |
 | 防死循环           | 失败按签名计入 `maxVerifyAttempts` / `maxSameFailure`，预算耗尽后 `coding_stage(deliver)` 只放行一次 BLOCKED 交付，验证通过才自动清零。                  |
 | 状态可见           | 会话控制卡片 + 阶段胶囊，只读，控制动作走 `/coding` 命令。                                                                                               |
 | 交接文档与文档生成 | `/coding memory` 把本轮结果写成 Markdown；`/coding init` 用本会话模型生成或增量更新 `AGENTS.md`（正文带固定的六条书写风格规则）。                        |

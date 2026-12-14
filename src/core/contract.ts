@@ -121,8 +121,9 @@ export const STAGE_CONTRACT: Readonly<Record<CodingStage, string>> = {
   ].join('\n'),
   verify: [
     '### verify — prove it',
-    '- Run the narrowest check first: `run_verification` with `scope:"targeted"`, then `package`, then '
-      + '`full` when the change reaches across packages.',
+    '- Run the narrowest check that proves the change: `scope:"package"` for the nearest package, and '
+      + '`scope:"full"` only when it reaches across packages. `scope:"targeted"` is the same command as '
+      + '`package` unless `verificationCommands` defines `"<kind>:targeted"`; run one, not both.',
     '- Record the outcome with `run_verification` (for example '
       + '`run_verification({ kind: \'test\', scope: \'package\' })`) or through `delegate_verify`; ad-hoc shell '
       + 'commands are for reproducing a failure only and do not count as delivery evidence.',
