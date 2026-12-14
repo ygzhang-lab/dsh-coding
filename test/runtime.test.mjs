@@ -2,7 +2,7 @@
  * Runtime tests for the Coding preset plugin.
  *
  * The harness implements the exact Cordis surface the plugin uses (`on`,
- * `effect`, `tools.register/guard/schemas/view`, `inject`, `get`) and drives the
+ * `effect`, `tools.register/guard/getAll`, `inject`, `get`) and drives the
  * registered listeners the way the Host does: a waterfall chain for
  * `tools/pre-execute` and `agent/pre-step`, a direct call for the guard, and a
  * tool call for the verbs. It asserts the two constraints the plugin exists for:
@@ -215,19 +215,14 @@ async function createHarness(options = {}) {
         guards.push(guard)
         return () => {}
       },
-      /** 与真实 DSH 同构：schemas() 只返回当前限制放行的定义。 */
-      schemas() {
-        return [...tools.entries()].filter(([name]) => admits(name)).map(([, definition]) => definition)
-      },
-      /** 与真实 DSH 同构：view() 暴露未受限的 knownNames / restrictableNames。 */
-      view() {
-        const visibleTools = new Map([...tools.entries()].filter(([name]) => admits(name)))
-        return {
-          visible: visibleTools,
-          registrations: visibleTools,
-          knownNames: new Set(tools.keys()),
-          restrictableNames: new Set(tools.keys()),
-        }
+      /**
+       * 与真实 0.3.0 同构：`getAll()` 返回未受限的全局定义，`getAll(agent)` 只返回
+       * 当前限制放行的定义；插件取两者并集推导 allow-list。
+       */
+      getAll(scope) {
+        return [...tools.entries()]
+          .filter(([name]) => scope === undefined || admits(name))
+          .map(([, definition]) => definition)
       },
       restrict(filter) {
         return restrictScope(filter)

@@ -91,8 +91,8 @@ function createClientContext() {
       },
     },
     remote: {
-      session: {
-        async modelCatalog() {
+      models: {
+        async catalog() {
           return {
             ok: true,
             value: {
@@ -150,7 +150,7 @@ function slotOf(registrations, owner) {
 test('the bundle registers the card, the capsule, the command row, and the configuration page as effects', () => {
   const { id, exports } = loadClientBundle()
   assert.equal(id, 'dsh-coding')
-  assert.deepEqual(exports.inject, ['slots', 'locale', 'uiConversation', 'configForms', 'remote', 'remote.commands', 'remote.session'])
+  assert.deepEqual(exports.inject, ['slots', 'locale', 'uiConversation', 'configForms', 'remote', 'remote.commands', 'remote.models'])
 
   const { ctx, registrations } = createClientContext()
   exports.apply(ctx)
@@ -225,7 +225,7 @@ test('the configuration page receives the Host form', () => {
   const page = slotOf(registrations, 'plugins.bundle.config')
   const element = page.component({ view: 'page', t: (key) => key })
   assert.equal(element.props.form, form, 'the page renders with the shared Host form')
-  assert.equal(typeof element.props.remote.modelCatalog, 'function', 'the page receives a lazy catalog reader')
+  assert.equal(typeof element.props.remote.catalog, 'function', 'the page receives a lazy catalog reader')
   assert.equal(typeof element.props.t, 'function')
 })
 
@@ -233,7 +233,7 @@ test('the configuration page registers before the session Remote is ready', asyn
   const { exports } = loadClientBundle()
   const { ctx, registrations } = createClientContext()
   let session
-  Object.defineProperty(ctx.remote, 'session', {
+  Object.defineProperty(ctx.remote, 'models', {
     configurable: true,
     get() {
       if (session === undefined) throw new Error('the session Remote is not mounted yet')
@@ -245,12 +245,12 @@ test('the configuration page registers before the session Remote is ready', asyn
   exports.apply(ctx)
   const page = slotOf(registrations, 'plugins.bundle.config')
   const element = page.component({ view: 'page', t: (key) => key })
-  assert.equal(typeof element.props.remote.modelCatalog, 'function', 'the page receives a lazy catalog reader')
+  assert.equal(typeof element.props.remote.catalog, 'function', 'the page receives a lazy catalog reader')
   // Without the namespace the page reports why it cannot list models.
-  await assert.rejects(element.props.remote.modelCatalog(), /session model catalog Remote/u)
+  await assert.rejects(element.props.remote.catalog(), /model catalog Remote/u)
 
   session = {
-    async modelCatalog() {
+    async catalog() {
       return {
         ok: true,
         value: {
@@ -279,7 +279,7 @@ test('the configuration page reports an unavailable form instead of crashing', (
 
 test('the configuration page lists the Host session catalog in provider order', async () => {
   const { ctx } = createClientContext()
-  const { options, probes } = await loadModelOptions(ctx.remote.session)
+  const { options, probes } = await loadModelOptions(ctx.remote.models)
   assert.deepEqual(options.map(option => option.value), [
     'deepseek-account/deepseek-v4-pro',
     'deepseek-account/deepseek-flash',
@@ -338,12 +338,12 @@ test('the configuration page lists the Host session catalog in provider order', 
   await assert.rejects(loadModelOptions({}), /model catalog Remote/u)
 
   const offline = {
-    async modelCatalog() { return { ok: false, error: { message: 'catalog offline' } } },
+    async catalog() { return { ok: false, error: { message: 'catalog offline' } } },
   }
   await assert.rejects(loadModelOptions(offline), /catalog offline/u)
 
   const empty = {
-    async modelCatalog() {
+    async catalog() {
       return {
         ok: true,
         value: { groups: [], failures: [{ id: 'qianwen-token-plan', name: 'Qianwen AI Platform', message: 'provider unreachable' }] },
@@ -352,7 +352,7 @@ test('the configuration page lists the Host session catalog in provider order', 
   }
   await assert.rejects(loadModelOptions(empty), /provider unreachable/u)
 
-  const silent = { async modelCatalog() { return { ok: true, value: { groups: [], failures: [] } } } }
+  const silent = { async catalog() { return { ok: true, value: { groups: [], failures: [] } } } }
   await assert.rejects(loadModelOptions(silent), /advertised no models/u)
 })
 
@@ -362,7 +362,7 @@ test('a statically declared third-party provider is listed from the session cata
   // discovery cannot enumerate it; the Host session catalog still lists it
   // because the adapter advertises its configured models through listModels.
   const remote = {
-    async modelCatalog() {
+    async catalog() {
       return {
         ok: true,
         value: {
@@ -394,7 +394,7 @@ test('a statically declared third-party provider is listed from the session cata
 
 test('a provider the Host cannot list keeps its reason for the diagnostic line', async () => {
   const remote = {
-    async modelCatalog() {
+    async catalog() {
       return {
         ok: true,
         value: {
