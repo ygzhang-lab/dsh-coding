@@ -12,6 +12,10 @@
  *   DSH_HOME=$PWD/.probe-home PROBE_OVERLAY=$PWD/scripts/probe-overlay.yml \
  *     ELECTRON_RUN_AS_NODE=1 "$DSH_NODE" scripts/mount-probe.mjs
  *   rm -rf .probe-home
+ *
+ * 需要 DSH 0.3.0-rc.1 宿主（DSH_INSTALL_DIR 指向其安装目录）：本脚本用的
+ * tools.getAll 是 0.3.0 的公开 API；session.append 统一用批量签名（0.2.2-rc.5
+ * 与 0.3.0-rc.1 都支持批量与单事件两个重载）。
  */
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -65,7 +69,7 @@ try {
       }
     },
   })
-  console.log('tools:', (ctx.get('tools').schemas(handle.agent) ?? []).map(tool => tool.name).sort().join(', '))
+  console.log('tools:', (ctx.get('tools').getAll(handle.agent) ?? []).map(tool => tool.name).sort().join(', '))
 
   // The conversation card reads this projection; an unregistered key means the
   // card renders nothing even though the session runs.
@@ -82,7 +86,7 @@ try {
   // selected the Coding preset, which is the same durable event a real
   // session records.
   if (session !== undefined) {
-    session.append('agent-preset/selected', { agentPreset: 'dsh-coding' })
+    session.append([['agent-preset/selected', { agentPreset: 'dsh-coding' }]])
     const after = projections?.snapshot?.(session, ['dshCodingStage'])?.values?.['dshCodingStage']
     console.log('after agent-preset/selected:', JSON.stringify({ active: after?.active, mode: after?.mode, stage: after?.stage }))
   }
