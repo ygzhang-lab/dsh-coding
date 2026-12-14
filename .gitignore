@@ -3,3 +3,4 @@ node_modules/
 .agents/
 *.tgz
 .DS_Store
+.tmp*
