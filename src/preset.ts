@@ -554,18 +554,21 @@ export async function apply(ctx: any): Promise<void> {
   const tableKeys = new WeakMap<object, string>()
 
   /**
-   * 本 agent scope 能出现在 allow-list 里的工具名。必须取 `restrict()` 校验用的
-   * 未受限集合：`ctx.tools.schemas(agent)` 已按当前限制过滤，用它推导目标表会把
-   * 上一个阶段的可见集当成全集（implement→verify 会丢掉 read / run_verification）。
+   * 本 agent scope 能出现在 allow-list 里的工具名。0.3.0 移除了 `ctx.tools.view`
+   * 与 `ctx.tools.schemas`：`getAll(agent)` 只返回当前限制放行的定义，`getAll()`
+   * 返回未受限的全局定义，两者并集才是 `restrict({ allow })` 校验用的名字全集。
+   * 只用受限集合会把上一个阶段的可见集当成全集（implement→verify 会丢掉
+   * read / run_verification）。
    */
   const restrictableTools = (agent: any): Set<string> => {
     const tools = ctx.tools
-    const view = typeof tools.view === 'function' ? tools.view(agent) : undefined
-    const names = view?.restrictableNames as Iterable<string> | undefined
-    if (names !== undefined) return new Set(names)
-    // 宿主没有暴露未受限视图时只能退回受限表，此时跨阶段切换会退化。
-    ctx.logger?.warn?.('dsh-coding: ctx.tools.view is unavailable; the stage table is derived from the restricted set')
-    return new Set((tools.schemas(agent) as { name: string }[]).map(schema => schema.name))
+    if (typeof tools?.getAll !== 'function') {
+      throw new Error('ctx.tools.getAll is unavailable; the stage tool table was not trimmed')
+    }
+    const names = new Set<string>()
+    for (const definition of tools.getAll() as { name: string }[]) names.add(definition.name)
+    for (const definition of tools.getAll(agent) as { name: string }[]) names.add(definition.name)
+    return names
   }
 
   /**
