@@ -82,7 +82,7 @@
 
 - 浏览器真实渲染（会话控制卡片、阶段胶囊、模型下拉）：只做了类型检查、单测与 0.3.0 包源码对照，未做 GUI 自动化。
 - 真实模型轮次里的 pre-step 工具表裁剪：隔离探针只挂载预设、不发起模型请求；该路径由单测的假宿主覆盖。
-- 桌面 App 仍是 0.2.2-rc.5：本机未覆盖安装；0.3.0 运行验证来自 `/tmp` 独立安装的 CLI 宿主。
+- 桌面 App 版本：审计当轮是 0.2.2-rc.5；随后已升级到 0.3.0-rc.2，并在该宿主上复跑了隔离探针与本地 `link:` 挂载验证（见第五节的 0.3.0-rc.2 复验记录）。GUI 可视渲染仍未做自动化验证。
 - cordis 4.2 的 HMR 与重载行为：只做了类型检查与挂载探针，未做长会话重载实验。
 
 ## 五、验证记录
@@ -132,3 +132,42 @@ settings namespace: dsh-coding (auto=false) {"defaultMode":"auto","implementWork
 ```
 
 结论：插件在 0.3.0-rc.1 宿主上能完成预设挂载、语言提示段注册、投影注册与选中事件、设置命名空间发布；两处破坏已由 `src/preset.ts`、`src/client/index.ts`、`src/client/config-page.ts` 的改动闭环。
+
+### 0.3.0-rc.2 复验记录
+
+审计结束后本机桌面 App 升到了 0.3.0-rc.2，因此用同一份产物在 rc.2 宿主上复跑了一次探针。安装步骤与 rc.1 段相同，只把安装版本与 `DSH_INSTALL_DIR` 换掉：
+
+```bash
+rm -rf /tmp/dsh032 && mkdir -p /tmp/dsh032 && cd /tmp/dsh032
+fnm exec --using=24.22.3 -- npm init -y
+fnm exec --using=24.22.3 -- npm install --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.2
+```
+
+临时 profile 复用 rc.1 段的创建命令（`H=/tmp/dsh-probe-home`），然后：
+
+```bash
+DSH_HOME=/tmp/dsh-probe-home DSH_INSTALL_DIR=/tmp/dsh032 \
+  fnm exec --using=24.22.3 -- node scripts/mount-probe.mjs
+```
+
+探针输出（原样，退出码 0）：
+
+```text
+roster:
+ - dsh-coding (Coding)
+ - dsh-coding-planner (Coding planner worker)
+ - dsh-coding-implement (Coding implement worker)
+ - dsh-coding-verify (Coding verify worker)
+ - dsh-coding-verify-instructions (Coding verify worker (repo instructions))
+resolve: dsh-coding
+MOUNT OK
+prompt context coding:language: "Language: 本会话使用中文。"
+tools: apply_patch, bash, coding_handoff, coding_mode, coding_reasoning, coding_stage, create_goal, delegate_implement, delegate_plan, delegate_verify, edit, get_goal, glob, grep, job_kill, job_list, job_output, list_agents, read, read_image, run_verification, send_message, skill, subagent, subagent_fork, todo_write, update_goal, wait_agent, web_fetch, workflow, write
+projection dshCodingStage: {"active":false,"mode":"auto","stage":"requirements","latest":0}
+after agent-preset/selected: {"active":true,"mode":"auto","stage":"requirements"}
+settings namespace: dsh-coding (auto=false) {"defaultMode":"auto","implementWorkerModel":"auto","verifyWorkerModel":"auto","plannerWorkerModel":"auto","language":"auto","reasoning":"auto"}
+```
+
+同一次检查里还确认了桌面侧事实：App 的 `CFBundleShortVersionString` 为 `0.3.0-rc.2`，`app.asar` 内 `@deepseek-ai/dsh-tools` 为 `0.3.0-rc.2`、`@deepseek-ai/cordis` 为 `~4.2.0`；`~/.dsh/profiles/desktop` 的 `package.json` 包含 `link:` 依赖、`bundles` 含 `dsh-coding`、`node_modules/dsh-coding` 软链存在，`plugin-operations` 记录为 `dsh-coding 0.2.0 install … applied`。本会话记录里能看到 `agent-preset/selected: dsh-coding`、阶段切换、9 次 `delegate_implement` 与 3 次 `run_verification`，没有 error 事件或失败工具结果。
+
+边界：浏览器可视渲染仍未自动化验证；真实模型轮次的 pre-step 工具表裁剪仍只由单测的假宿主覆盖。

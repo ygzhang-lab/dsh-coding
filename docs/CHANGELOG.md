@@ -29,7 +29,7 @@
 
 - 测试总数 343，全部通过（Node v24.22.3 下 `pnpm typecheck`、`pnpm build`、`pnpm test` 全绿，测试跑构建产物 `lib/*.js`）。
 - 在 `/tmp` 独立安装 `@deepseek-ai/dsh@0.3.0-rc.1` 并用临时 `DSH_HOME` 运行 `scripts/mount-probe.mjs`，退出码 0，输出包含 `MOUNT OK`、`prompt context coding:language`、`projection dshCodingStage`、`settings namespace: dsh-coding` 与 31 个工具。
-- 本机桌面 App 仍是 0.2.2-rc.5，本次未做覆盖安装，因此桌面 App 不能作为 0.3.0 的运行验证；残留风险与处理办法见 [docs/PRODUCTION-FIX.md](PRODUCTION-FIX.md)。
+- 当轮审计时本机桌面 App 为 0.2.2-rc.5；随后 App 已升级到 0.3.0-rc.2，并完成本地 profile 的 `link:` 挂载与 0.3.0-rc.2 隔离探针复验（`MOUNT OK`、31 个工具、`projection dshCodingStage`、`settings namespace: dsh-coding`、退出码 0）；真实会话也留有插件运行记录（阶段切换、`delegate_implement`、`run_verification`，0 个 error 事件）。浏览器可视渲染（卡片、胶囊、模型下拉）仍未自动化验证；残留风险与处理办法见 [docs/PRODUCTION-FIX.md](PRODUCTION-FIX.md)。
 
 ## 0.1.2（2026-12-01）
 
