@@ -1,0 +1,32 @@
+name: Compatibility matrix
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.3.0-rc.1', '0.3.0-rc.4']
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v7
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.16.1
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: 运行双版本兼容矩阵
+        run: pnpm run compat:check -- ${{ matrix.dsh }}

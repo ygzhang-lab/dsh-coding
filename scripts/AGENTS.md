@@ -65,5 +65,22 @@ node -e 'const fs=require("fs"),m=JSON.parse(fs.readFileSync("package.json","utf
 - **生效规则**（隔离 Host 实测 + `dsh-hmr` 代码）：
   - 增删 bundle、改配置：`package.json` 与 `cordis.patch.yml` 被单独 `watchConfig`，改动触发 `reconcileProfile`（重读各 bundle 层）。实测：给运行中的 Host 加 bundle 后调 reconcile，`dsh-coding` 与 5 个 `preset-dsh-coding*` 条目直接起来，`restartReason` 为空——**不用重启**。
   - 改 `src/` → `pnpm build`：`hmr` 在 base bundle 里配的是 `root: []`，不监听文件，**不会自动生效，重启 DSH**（README 对「卸载/更新」也是同一条）。
-  - 兜底：改完没生效就重启 DSH，别在「为什么不刷新」上耗时间。
+- 兜底：改完没生效就重启 DSH，别在「为什么不刷新」上耗时间。
 - 回滚：删掉 `dependencies` 与 `bundles` 里的那两行，或还原备份目录。
+
+## 双版本兼容矩阵
+
+`scripts/version-compat.mjs` 是 DSH `0.3.0-rc.1` / `0.3.0-rc.4` 双版本兼容基线 runner，`scripts/native-flow-probe.mjs` 是它调用的隔离原生根流程探针：在临时 profile 里顺序调用 `coding_mode(codex)` → `read` → `coding_handoff` → `coding_stage(plan)` → `todo_write` → `coding_stage(implement)`，断言 implement 状态正常且可见工具恰为七件套。该探针只走默认原生根，不经过 PTC / `run_code`，不请求真实模型，也不写工作区源码；由 runner 设置 `DSH_HOME`、`DSH_INSTALL_DIR`、`PROBE_OVERLAY` 与 `ELECTRON_RUN_AS_NODE`。
+
+`scripts/probe-ptc-overlay.yml` 与 `scripts/ptc-guard-probe.mjs` 只服务 `0.3.0-rc.4` 的 PTC 根负向检查：覆盖文件关闭原生根、启用 PTC 根并保留 `agent-preset-registry` 预设注册表；探针挂载 Coding 预设后断言 `tools.getAll(agent)` 仅含 `run_code`，再直接经 `tools.execute` 调用 `run_code` 尝试写本进程专用的标记文件，断言结果 `isError===true`、拒绝文本含 PTC 与 native 提示、标记文件未落盘（程序未执行），成功打印 `PTC GUARD OK:`。`0.3.0-rc.1` 不运行该探针，两版的默认 native 基线保持不变。
+
+本地在仓库根运行：
+
+```bash
+pnpm compat:check -- 0.3.0-rc.1
+pnpm compat:check -- 0.3.0-rc.4
+```
+
+runner 只在系统临时目录工作：复制仓库到 `plugin/`（排除顶层 `node_modules`、`.git`、`lib`、`.agents`、`.tmp*`），改写临时副本的 `package.json` 并安装对应版本的开发依赖，执行 typecheck 与完整测试；再安装真实宿主到临时 `host/`，在临时 `home/profiles/probe` 建隔离 profile，运行 `mount-probe.mjs` 与 `native-flow-probe.mjs` 并校验输出标记；`0.3.0-rc.4` 还以 `probe-ptc-overlay.yml` 运行 `ptc-guard-probe.mjs`，校验 `PTC GUARD OK:`。它不会修改真实仓库，也不会触碰用户的真实 `DSH_HOME` 或 `desktop` profile；临时目录在结束时递归清理。版本范围、PTC 边界与 CI 门禁见 [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md)。
+
+runner 经 pnpm 运行（`pnpm compat:check`）时会优先使用 pnpm 注入的 `npm_execpath` 直接执行 pnpm 入口：它是 JS 入口（`.mjs` / `.cjs` / `.js`）时用 `process.execPath` 运行，是存在的原生可执行入口（如本机的 `pnpm.exe`，排除 Windows 的 `.cmd` / `.bat`）时直接 `spawn`；只有在拿不到可用入口或入口是批处理文件时才回落到原来的 `pnpm.cmd` + `shell:true` 路径。这样避免了 Windows 上经 `shell:true` 启动产生的 `DEP0190` / `DeprecationWarning`。最终摘要仍只含 native 流程与（仅 rc.4 的）PTC 负向探针结果。

@@ -150,7 +150,7 @@ DSH 桌面 / **插件** 页面：**DSH Coding** → **更新**。
 
 ## 配置
 
-装好后在 **插件 → DSH Coding 编程智能体** 页面可视化编辑（保存后立即生效）。`requirePlanner`、`verificationCommands`、`verificationTimeoutMs` 与两个验证预算键是普通字段（非 volatile，不出现在插件页），需改插件包配置（`cordis.patch.yml`）：
+装好后在 **插件 → DSH Coding 编程智能体** 页面可视化编辑（保存后立即生效）：除模式、语言、推理等级与三个 worker 模型外，还可勾选「允许第三方工具」（`allowThirdPartyTools`，默认关闭），并在「第三方写工具白名单」多行文本框中每行填写一个精确工具名（`thirdPartyWriteToolWhitelist`，默认空，区分大小写；保存时会去除每项首尾空白、空行与重复项并保留首次出现的顺序，关闭总开关不会清空已保存的白名单）。`requirePlanner`、`verificationCommands`、`verificationTimeoutMs` 与两个验证预算键是普通字段（非 volatile，不出现在插件页），需改插件包配置（`cordis.patch.yml`）：
 
 ```yaml
 - id: dsh-coding
@@ -159,6 +159,8 @@ DSH 桌面 / **插件** 页面：**DSH Coding** → **更新**。
     defaultMode: auto # auto | consult | review | codex
     language: auto # auto | zh | en
     reasoning: auto # auto | low | high | max
+    allowThirdPartyTools: false # 第三方工具总开关，默认关闭；关闭时无论白名单如何全部拒绝
+    thirdPartyWriteToolWhitelist: [] # 第三方写工具精确名称白名单，默认空；仅在总开关开启时生效
     plannerWorkerModel: auto # auto（默认，跟随主代理当前模型）或 provider/model
     requirePlanner: complex # complex | off；complex 时 codex 下任务单严格大于三条必须先 delegate_plan，off 关闭该门禁
     implementWorkerModel: auto # auto（默认，跟随主代理当前模型）或 provider/model
@@ -168,6 +170,8 @@ DSH 桌面 / **插件** 页面：**DSH Coding** → **更新**。
     maxVerifyAttempts: 5 # 验证失败重试预算：0 表示不限制。耗尽后允许 BLOCKED 交付，避免死循环。
     maxSameFailure: 2 # 相同失败签名连续出现上限；0 表示不限制
 ```
+
+第三方工具仅指既不是 `dsh-coding` 自有/已知工具、也不属于 DSH 官方内置集合的扩展。官方内置集合按 DSH `0.3.0-rc.1` 与 `0.3.0-rc.4` 官方工具目录（`tool-catalog.zh.md`）的全部 86 个同名工具识别，并包含 `@deepseek-ai/dsh-cua` 动态注册的 `cua`、`cua_run_code`（保留旧别名 `subagent_fork`）；`TOOL_CLASSES` 收录的 `dsh-coding` 自有/已知工具同样不属于第三方。因此 `ask_user_question`、`exit_plan_mode`、`schedule_*`、`plugin_manager`、`str_replace_editor` 等官方内置工具也不受这两个设置限制。门禁把所有第三方工具都按可能写入处理，不按名称猜它是否只读：默认全部拒绝，总开关关闭时无论白名单如何都不放行；只有显式开启 `allowThirdPartyTools` 且工具名与 `thirdPartyWriteToolWhitelist` 中某项大小写敏感地精确一致，才在 Coding lead 上放行。上述官方内置工具与 `dsh-coding` 工具不受这两个设置限制，继续按原有规则判定；worker 仍由预设工具集决定。`run_code` 仍由 P1 无条件拒绝且优先于白名单，PTC 根仍不支持。
 
 ### 推荐组合
 
@@ -261,6 +265,7 @@ npm 侧一次性配置：npmjs.com → 包 `dsh-coding` → Settings → Trusted
 - [设计思路与分层结构](docs/DETAIL.md)
 - [`/coding` 命令使用指南](docs/COMMANDS.md)
 - [更新日志](docs/CHANGELOG.md)
+- [v0.3.0 发布说明](docs/RELEASE-0.3.0.md)
 - [维护者与智能体工作指南](AGENTS.md)
 
 ## 许可

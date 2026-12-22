@@ -33,6 +33,8 @@ const {
   loadModelOptions,
   mergeCurrentModels,
   routeInCatalog,
+  parseThirdPartyWhitelist,
+  thirdPartyWhitelistText,
 } = await import('../lib/client/config-page.js')
 
 /** Load the browser bundle the way `window.__ModuleLoader__` would. */
@@ -303,6 +305,8 @@ test('the configuration page lists the Host session catalog in provider order', 
     verifyWorkerModel: 'auto',
     language: 'auto',
     reasoning: 'auto',
+    allowThirdPartyTools: false,
+    thirdPartyWriteToolWhitelist: '',
   })
   assert.equal(draftIsValid(DEFAULT_DRAFT), true, 'auto never needs the catalog')
   assert.equal(
@@ -438,6 +442,10 @@ test('the stylesheet uses only shipped DSH classes, tokens, and sizes', async ()
     assert.match(tag.textContent, /\.dsh-coding-picker \{[^}]*font-size: 12px/su)
     assert.match(tag.textContent, /\.dsh-coding-value \{[^}]*font-size: 12px/su)
     assert.match(tag.textContent, /\.dsh-coding-success,\n\.dsh-coding-warn \{[^}]*font-size: 12px/su)
+    // The third-party controls: a compact checkbox and a resizable textarea
+    // that releases the fixed single-line input height.
+    assert.match(tag.textContent, /\.dsh-coding-checkbox \{[^}]*width: 16px;[^}]*height: 16px;[^}]*margin: 0;/su)
+    assert.match(tag.textContent, /\.dsh-coding-textarea \{[^}]*height: auto;[^}]*min-height: 88px;[^}]*padding: 10px 14px;[^}]*resize: vertical;/su)
     // The capsule resets its children to the line's own size.
     assert.match(tag.textContent, /\.dsh-coding-capsule \.dsh-coding-success,[\s\S]*?font-size: inherit/su)
     // No invented palette, no bespoke typography scale.
@@ -685,10 +693,14 @@ test('the configuration operations keep the revision fence and trim routes', () 
     verifyWorkerModel: 'deepseek-account/deepseek-flash',
     language: 'zh',
     reasoning: 'high',
+    allowThirdPartyTools: true,
+    thirdPartyWriteToolWhitelist: [' mcp_write ', '', 'mcp_write', 'deploy'],
   })
   assert.equal(draft.defaultMode, 'review')
   assert.equal(draft.language, 'zh')
   assert.equal(draft.reasoning, 'high')
+  assert.equal(draft.allowThirdPartyTools, true)
+  assert.equal(draft.thirdPartyWriteToolWhitelist, 'mcp_write\ndeploy')
   assert.equal(draftIsValid(draft), true)
   assert.deepEqual(buildConfigOps(draft), [
     { op: 'set', path: ['defaultMode'], value: 'review' },
@@ -697,6 +709,8 @@ test('the configuration operations keep the revision fence and trim routes', () 
     { op: 'set', path: ['verifyWorkerModel'], value: 'deepseek-account/deepseek-flash' },
     { op: 'set', path: ['language'], value: 'zh' },
     { op: 'set', path: ['reasoning'], value: 'high' },
+    { op: 'set', path: ['allowThirdPartyTools'], value: true },
+    { op: 'set', path: ['thirdPartyWriteToolWhitelist'], value: ['mcp_write', 'deploy'] },
   ])
   assert.deepEqual(
     buildConfigOps(draft, { language: 'zh' }).map((op) => op.path.join('.')),
@@ -714,4 +728,110 @@ test('the configuration operations keep the revision fence and trim routes', () 
     { op: 'set', path: ['verifyWorkerModel'], value: 'auto' },
   ], 'auto is saved verbatim; language and reasoning need a Host that declares them')
   assert.equal(draftIsValid({ ...DEFAULT_DRAFT }), true, 'auto is a valid draft value')
+})
+
+test('the third-party fields default off with an empty whitelist', () => {
+  const empty = draftOf({})
+  assert.equal(empty.allowThirdPartyTools, false, 'the master switch defaults off')
+  assert.equal(empty.thirdPartyWriteToolWhitelist, '', 'the whitelist defaults empty')
+  assert.equal(draftOf(undefined).allowThirdPartyTools, false)
+  assert.equal(draftOf(undefined).thirdPartyWriteToolWhitelist, '')
+  // Only a literal true turns the switch on; the whitelist is text in the draft.
+  assert.equal(draftOf({ allowThirdPartyTools: 'true' }).allowThirdPartyTools, false)
+  assert.equal(draftOf({ allowThirdPartyTools: 1 }).allowThirdPartyTools, false)
+  const stored = draftOf({
+    allowThirdPartyTools: true,
+    thirdPartyWriteToolWhitelist: [' mcp_write ', '', 'mcp_write', 'deploy'],
+  })
+  assert.equal(stored.allowThirdPartyTools, true)
+  assert.equal(stored.thirdPartyWriteToolWhitelist, 'mcp_write\ndeploy', 'stored values are normalized into multiline text')
+  assert.equal(thirdPartyWhitelistText('mcp_write'), '', 'a non-array is the empty whitelist')
+  assert.equal(thirdPartyWhitelistText({ 0: 'mcp_write' }), '', 'a non-array object is the empty whitelist')
+  assert.equal(thirdPartyWhitelistText(undefined), '')
+  assert.equal(thirdPartyWhitelistText(null), '')
+  assert.equal(thirdPartyWhitelistText([1, null, { name: 'x' }, ' mcp_write ']), 'mcp_write', 'non-string entries are ignored')
+  assert.equal(thirdPartyWhitelistText([]), '')
+})
+
+test('the whitelist parser trims, drops blanks, dedupes in order, and keeps case', () => {
+  assert.deepEqual(parseThirdPartyWhitelist(''), [])
+  assert.deepEqual(parseThirdPartyWhitelist(' \n\t\n'), [])
+  assert.deepEqual(
+    parseThirdPartyWhitelist(' mcp_write\r\n\r\n deploy \nmcp_write\r\n  deploy\t\n'),
+    ['mcp_write', 'deploy'],
+    'CRLF and LF lines are trimmed, blanks dropped, and first occurrence kept',
+  )
+  assert.deepEqual(
+    parseThirdPartyWhitelist('mytool\nMyTool\nMYTOOL'),
+    ['mytool', 'MyTool', 'MYTOOL'],
+    'case is significant and preserved, so differently cased names are distinct entries',
+  )
+  assert.deepEqual(parseThirdPartyWhitelist('tool_a\ntool-b\nns.tool'), ['tool_a', 'tool-b', 'ns.tool'], 'names are not otherwise rewritten')
+})
+
+test('the third-party fields are only written when the Host declares them', () => {
+  const draft = { ...DEFAULT_DRAFT, allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: ' mcp_write\n\n deploy \nmcp_write ' }
+  assert.deepEqual(buildConfigOps(draft, { allowThirdPartyTools: false, thirdPartyWriteToolWhitelist: [] }).slice(-2), [
+    { op: 'set', path: ['allowThirdPartyTools'], value: true },
+    { op: 'set', path: ['thirdPartyWriteToolWhitelist'], value: ['mcp_write', 'deploy'] },
+  ], 'the saved whitelist is parsed into cleaned exact names')
+
+  // Turning the master switch off keeps the whitelist as saved, so the Host's
+  // gate still sees both values and blocks every third-party tool.
+  const off = buildConfigOps({ ...draft, allowThirdPartyTools: false }, { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: [] })
+  assert.deepEqual(off.slice(-2), [
+    { op: 'set', path: ['allowThirdPartyTools'], value: false },
+    { op: 'set', path: ['thirdPartyWriteToolWhitelist'], value: ['mcp_write', 'deploy'] },
+  ], 'the whitelist is preserved even while the master switch is off')
+
+  const oldHost = buildConfigOps(draft, { language: 'zh', reasoning: 'high' }).map(op => op.path.join('.'))
+  assert.deepEqual(oldHost, [
+    'defaultMode',
+    'implementWorkerModel',
+    'plannerWorkerModel',
+    'verifyWorkerModel',
+    'language',
+    'reasoning',
+  ], 'an older Host receives no unknown third-party properties')
+  assert.deepEqual(buildConfigOps(draft, {}).map(op => op.path.join('.')), [
+    'defaultMode',
+    'implementWorkerModel',
+    'plannerWorkerModel',
+    'verifyWorkerModel',
+  ], 'the four base ops are unchanged when nothing is served')
+  assert.deepEqual(
+    buildConfigOps(draft, { thirdPartyWriteToolWhitelist: [] }).map(op => op.path.join('.')).slice(-1),
+    ['thirdPartyWriteToolWhitelist'],
+    'each field is gated on its own served key',
+  )
+  assert.deepEqual(
+    buildConfigOps({ ...DEFAULT_DRAFT }, { allowThirdPartyTools: false }).map(op => op.path.join('.')).slice(-1),
+    ['allowThirdPartyTools'],
+  )
+})
+
+test('the third-party configuration copy exists in both dictionaries', () => {
+  const keys = [
+    'config.allowThirdPartyTools',
+    'config.allowThirdPartyToolsHint',
+    'config.thirdPartyWriteToolWhitelist',
+    'config.thirdPartyWriteToolWhitelistHint',
+    'config.thirdPartyWriteToolWhitelistPlaceholder',
+  ]
+  for (const key of keys) {
+    assert.equal(typeof en[key], 'string', `en has ${key}`)
+    assert.notEqual(en[key].trim(), '', `en ${key} is not empty`)
+    assert.equal(typeof zh[key], 'string', `zh has ${key}`)
+    assert.notEqual(zh[key].trim(), '', `zh ${key} is not empty`)
+    assert.doesNotMatch(en[key], /[\u3400-\u9fff]/u, `en ${key} stays English`)
+    assert.match(zh[key], /[\u3400-\u9fff]/u, `zh ${key} is Chinese`)
+  }
+  for (const key of ['config.allowThirdPartyToolsHint', 'config.thirdPartyWriteToolWhitelistHint']) {
+    assert.match(en[key], /third-party tools?/iu, `en ${key} names third-party tools`)
+  }
+  assert.match(en['config.allowThirdPartyToolsHint'], /off.*blocked/isu, 'the English hint states the switch-off block')
+  assert.match(en['config.allowThirdPartyToolsHint'], /exact/iu, 'the English hint states exact matching')
+  assert.match(en['config.allowThirdPartyToolsHint'], /DSH built-in tools/iu)
+  assert.match(zh['config.allowThirdPartyToolsHint'], /全部禁止/u)
+  assert.match(zh['config.allowThirdPartyToolsHint'], /精确匹配/u)
 })

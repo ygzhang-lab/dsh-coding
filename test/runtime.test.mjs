@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import * as preset from '../lib/preset.js'
 import { IMPLEMENT_TABLE, TOOL } from '../lib/core/stages.js'
 import { CONTRACT_REFRESH_STEPS } from '../lib/core/contract.js'
+import { checkTool, createState } from '../lib/core/state.js'
 
 const CONFIG = {
   defaultMode: 'codex',
@@ -24,6 +25,8 @@ const CONFIG = {
   plannerWorkerModel: 'deepseek-account/deepseek-v4-pro',
   verifyWorkerModel: 'deepseek-account/deepseek-flash',
   reasoning: 'auto',
+  allowThirdPartyTools: false,
+  thirdPartyWriteToolWhitelist: [],
   // 测试不依赖宿主 locale：语言钉成英文，zh 场景在用例里用 config 覆盖
   language: 'en',
   maxVerifyAttempts: 5,
@@ -464,6 +467,141 @@ test('plan stage: the monotonic guard refuses the same call', async () => {
   assert.match(denial, /plan stage/)
   // A call the stage allows passes the guard untouched.
   assert.equal(harness.guards[0]({ agent, name: 'read', arguments: {} }), undefined)
+})
+
+test('PTC root: run_code is denied by both layers without touching stage or mode', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  assert.equal(harness.guards.length, 1, 'exactly one guard is registered through ctx.tools.guard')
+  assert.equal(harness.visible().includes('run_code'), false, 'run_code is not part of the native tool set')
+
+  const before = await harness.callTool(TOOL.stage, {}, agent)
+  assert.equal(before.ok, true)
+  const state = createState('session-1', before.mode)
+  state.stage = before.stage
+  const expected = checkTool(state, 'run_code').deny
+  assert.equal(typeof expected, 'string')
+  assert.match(expected, /PTC/)
+  assert.match(expected, /native/i)
+
+  const decision = await harness.preExecute(agent, 'run_code', { code: 'x', description: 'x' })
+  assert.equal(decision.kind, 'deny')
+  assert.equal(decision.reason, expected, 'the waterfall returns the shared checkTool reason')
+  assert.equal('ask' in decision, false)
+
+  const denial = harness.guards[0]({ agent, name: 'run_code', arguments: {} })
+  assert.equal(typeof denial, 'string')
+  assert.equal(denial, expected, 'the monotonic guard returns the shared checkTool reason')
+
+  const after = await harness.callTool(TOOL.stage, {}, agent)
+  assert.equal(after.ok, true)
+  assert.equal(after.mode, before.mode)
+  assert.equal(after.stage, before.stage)
+  assert.equal(harness.visible().includes('run_code'), false, 'neither layer registers run_code in the native tool set')
+})
+
+test('P2 third-party policy: default-deny, exact whitelist, live switches, official tools unaffected', async () => {
+  const harness = await createHarness()
+  const agent = makeAgent(process.cwd(), harness)
+  await created(harness, agent)
+  assert.equal(harness.guards.length, 1, 'exactly one guard is registered through ctx.tools.guard')
+  const options = harness.ctx.dshCodingRuntime.options
+  const guard = (name) => harness.guards[0]({ agent, name, arguments: {} })
+  const pluginTool = 'audit_plugin_tool'
+  const otherPluginTool = 'other_plugin_tool'
+  const officialTools = [
+    'create_goal', 'get_goal', 'update_goal', 'send_message', 'subagent', 'subagent_fork', 'wait_agent', 'workflow',
+    'cua_run_code', 'cua',
+  ]
+  assert.equal(options.allowThirdPartyTools, false, 'the master switch defaults to off')
+  assert.deepEqual(options.thirdPartyWriteToolWhitelist, [], 'the whitelist defaults to empty')
+  const visibleBefore = harness.visible()
+  const restrictionsBefore = harness.restrictions.length
+  assert.equal(harness.tools.has(pluginTool), false, 'the third-party tool is never registered by this test')
+  for (const name of officialTools) {
+    assert.equal(harness.tools.has(name), false, `${name} is not registered by this test`)
+  }
+
+  // Default false/[]: both layers deny with the same master-switch reason.
+  const defaulted = await harness.preExecute(agent, pluginTool)
+  assert.equal(defaulted.kind, 'deny')
+  assert.match(defaulted.reason, /allowThirdPartyTools/)
+  assert.match(defaulted.reason, /third-party/i)
+  assert.match(defaulted.reason, /dsh-coding tools are not affected/)
+  assert.equal('ask' in defaulted, false, 'the default third-party denial is not an ask')
+  const defaultedGuard = guard(pluginTool)
+  assert.equal(typeof defaultedGuard, 'string')
+  assert.equal(defaultedGuard, defaulted.reason, 'guard and pre-execute share the default denial reason')
+
+  // The live master switch turns on, but the still-empty whitelist keeps denying.
+  options.allowThirdPartyTools = true
+  const blankWhitelist = await harness.preExecute(agent, pluginTool)
+  assert.equal(blankWhitelist.kind, 'deny')
+  assert.match(blankWhitelist.reason, /thirdPartyWriteToolWhitelist/)
+  assert.match(blankWhitelist.reason, /write/i)
+  assert.equal('ask' in blankWhitelist, false, 'the empty-whitelist denial is not an ask')
+  assert.notEqual(blankWhitelist.reason, defaulted.reason, 'the reason names the missing whitelist entry')
+  assert.equal(guard(pluginTool), blankWhitelist.reason, 'guard and pre-execute share the whitelist denial reason')
+
+  // An exact whitelist entry admits only that name; no restart or remount is needed.
+  options.thirdPartyWriteToolWhitelist = [pluginTool]
+  const allowed = await harness.preExecute(agent, pluginTool)
+  assert.equal(allowed.kind, 'allow', 'the on-switch plus an exact whitelist hit allows the tool')
+  assert.equal('ask' in allowed, false)
+  assert.equal(guard(pluginTool), undefined, 'the guard lets the whitelisted tool through')
+
+  const otherDenied = await harness.preExecute(agent, otherPluginTool)
+  assert.equal(otherDenied.kind, 'deny')
+  assert.match(otherDenied.reason, /thirdPartyWriteToolWhitelist/)
+  assert.equal('ask' in otherDenied, false)
+  assert.equal(guard(otherPluginTool), otherDenied.reason, 'another third-party name stays denied by both layers')
+
+  // P1 keeps priority: even an explicit whitelist entry cannot admit run_code.
+  options.thirdPartyWriteToolWhitelist = [pluginTool, 'run_code']
+  const ptc = await harness.preExecute(agent, 'run_code', { code: 'x', description: 'x' })
+  assert.equal(ptc.kind, 'deny')
+  assert.match(ptc.reason, /PTC/)
+  assert.match(ptc.reason, /native/i)
+  assert.equal('ask' in ptc, false)
+  assert.equal(guard('run_code'), ptc.reason, 'the guard keeps the PTC reason while third-party tools are enabled')
+  options.thirdPartyWriteToolWhitelist = [pluginTool]
+
+  // Switching the master back off denies again although the whitelist still names the tool.
+  options.allowThirdPartyTools = false
+  const offAgain = await harness.preExecute(agent, pluginTool)
+  assert.equal(offAgain.kind, 'deny', 'the master switch overrides a retained whitelist entry')
+  assert.match(offAgain.reason, /allowThirdPartyTools/)
+  assert.equal(offAgain.reason, defaulted.reason, 'the master-off reason is stable')
+  assert.equal(guard(pluginTool), offAgain.reason, 'the guard denies again with the same reason')
+  assert.deepEqual(options.thirdPartyWriteToolWhitelist, [pluginTool], 'the retained whitelist is not mutated by the gate')
+
+  // Official host tools without a stage class pass through while both switches are off.
+  options.thirdPartyWriteToolWhitelist = []
+  for (const name of officialTools) {
+    const decision = await harness.preExecute(agent, name)
+    assert.equal(decision.kind, 'allow', `${name} is an official tool and is not affected by the third-party policy`)
+    assert.equal('ask' in decision, false, `${name} passes without an approval question`)
+    assert.equal(guard(name), undefined, `${name} passes the guard untouched`)
+  }
+
+  // Existing classified tools keep their stage policy.
+  for (const name of [TOOL.stage, TOOL.mode, TOOL.reasoning, TOOL.handoff, 'read']) {
+    assert.equal((await harness.preExecute(agent, name)).kind, 'allow', `${name} keeps its existing stage result`)
+    assert.equal(guard(name), undefined, `${name} keeps its existing guard result`)
+  }
+  const writeDenied = await harness.preExecute(agent, 'apply_patch')
+  assert.equal(writeDenied.kind, 'deny')
+  assert.match(writeDenied.reason, /not available in the requirements stage/, 'known write tools keep the stage reason')
+  assert.doesNotMatch(writeDenied.reason, /allowThirdPartyTools/, 'the third-party policy never rewrites a known denial')
+  assert.equal(guard('apply_patch'), writeDenied.reason)
+
+  // Neither layer registers tools or touches the visible table.
+  assert.deepEqual(harness.visible(), visibleBefore, 'the visible tool table is unchanged')
+  assert.equal(harness.restrictions.length, restrictionsBefore, 'no tool-table restriction is installed')
+  for (const name of [pluginTool, otherPluginTool, ...officialTools]) {
+    assert.equal(harness.tools.has(name), false, `${name} was never registered`)
+  }
 })
 
 test('codex plan requires coding_handoff before advancing', async () => {

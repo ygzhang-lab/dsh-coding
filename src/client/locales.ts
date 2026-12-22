@@ -73,6 +73,11 @@ export type CodingKey =
   | 'config.reasoning'
   | 'config.reasoningHint'
   | 'config.reasoningAuto'
+  | 'config.allowThirdPartyTools'
+  | 'config.allowThirdPartyToolsHint'
+  | 'config.thirdPartyWriteToolWhitelist'
+  | 'config.thirdPartyWriteToolWhitelistHint'
+  | 'config.thirdPartyWriteToolWhitelistPlaceholder'
   | 'config.verification'
   | 'config.verificationHint'
   | 'config.commands'
@@ -156,6 +161,11 @@ export const en: Record<CodingKey, string> = {
   'config.reasoning': 'Reasoning level',
   'config.reasoningHint': 'Auto classifies each turn from the request; low, high, or max pins every turn. A chat-box effort pick or coding_reasoning overrides automatic only.',
   'config.reasoningAuto': 'Automatic (recommended)',
+  'config.allowThirdPartyTools': 'Allow third-party tools',
+  'config.allowThirdPartyToolsHint': 'Every third-party tool is treated as possibly writing: when this switch is off, all of them are blocked. When it is on, only names that exactly match the whitelist are allowed. DSH built-in tools and DSH Coding tools are not affected by this setting.',
+  'config.thirdPartyWriteToolWhitelist': 'Third-party write-tool whitelist',
+  'config.thirdPartyWriteToolWhitelistHint': 'One exact tool name per line. The whitelist only applies while third-party tools are allowed; names are matched exactly, including case. When the master switch is off, nothing is allowed regardless of this list. DSH built-in tools and DSH Coding tools are not affected.',
+  'config.thirdPartyWriteToolWhitelistPlaceholder': 'One exact tool name per line',
   'config.verification': 'Verification',
   'config.verificationHint': 'The verify stage runs these checks; the deliver gate needs a passing result.',
   'config.commands': 'Verification command overrides',
@@ -240,6 +250,11 @@ export const zh: Record<CodingKey, string> = {
   'config.reasoning': '推理等级',
   'config.reasoningHint': '自动会按每轮请求分类；low/high/max 固定所有轮次。聊天框选择 effort 或 coding_reasoning 只在自动时生效。',
   'config.reasoningAuto': '自动（推荐）',
+  'config.allowThirdPartyTools': '允许第三方工具',
+  'config.allowThirdPartyToolsHint': '所有第三方工具都按可能写入处理：关闭本开关时全部禁止；开启后也只会放行白名单中精确匹配的名称。DSH 内置工具与 DSH Coding 工具不受该设置限制。',
+  'config.thirdPartyWriteToolWhitelist': '第三方写工具白名单',
+  'config.thirdPartyWriteToolWhitelistHint': '每行一个精确工具名，区分大小写。白名单只在允许第三方工具时生效；总开关关闭时，无论名单如何全部禁止。DSH 内置工具与 DSH Coding 工具不受该设置限制。',
+  'config.thirdPartyWriteToolWhitelistPlaceholder': '每行一个精确工具名',
   'config.verification': '验证门禁',
   'config.verificationHint': '验证阶段运行这些检查；交付门禁要求一次通过的结果。',
   'config.commands': '验证命令覆盖',

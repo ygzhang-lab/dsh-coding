@@ -149,10 +149,12 @@ worker 预设的插件列表（`cordis.patch.yml`）就是它们的权限清单�
 配置页（`plugins.bundle.config`）：
 
 - `defaultMode` / `language` / `reasoning` 仍是下拉。三个 worker 模型字段也是下拉，首项固定是「自动（跟随主代理当前模型）」（值 `auto`）。
+- 页面另有「允许第三方工具」复选框（`allowThirdPartyTools`，默认 `false`，只有值严格为 `true` 才视为开启）与「第三方写工具白名单」多行文本框（`thirdPartyWriteToolWhitelist`，默认 `[]`，页面草稿默认为空文本，每行一个精确工具名）。已保存的名单显示为多行文本时只取字符串项，逐项 trim、去空、去重并保留首次出现的顺序，大小写原样保留；保存时按 CRLF / LF 拆行后做同样的清洗，提交字符串数组，匹配区分大小写并要求精确相等。关闭总开关不会清空文本框，保存仍提交清洗后的名单，白名单保留但总开关关闭时不生效。
+- 两个新控件只在 Host 返回的配置值声明对应字段时渲染并提交相应 `set` op；旧 Host 未声明 `allowThirdPartyTools` 或 `thirdPartyWriteToolWhitelist` 时不提交对应 op，避免整次保存因未知字段被拒绝。
 - 其余选项来自 Host 的模型目录 `ctx.remote.models.catalog()`：`provider/model` 为值，`provider 显示名 · 模型名` 为标签，顺序沿用 Host 的 provider 分组顺序。这份目录就是对话框模型选择器用的那一份——Host 用 `ctx.llm.listModels` 对每个已注册 provider 现取模型，所以 `cordis.patch.yml` 里静态声明、没有 settings profile 的第三方 provider（如 `qianwen-token-plan`）也在其中；旧方案逐个 `discoverModels` 枚举 provider，对这类 provider 必然拿不到模型。
 - `catalog.failures` 显示为页面顶部诊断；空目录或 Remote 缺失时显示错误与「重新加载模型」。
 - `auto` 不参与模型目录校验，不需要在列表里找到这一项。手选的具体路由不在目录里时，保留一项并标注「不在当前模型列表」。保存校验只看 `auto` 或合法 `provider/model` 格式。
-- 恢复默认只回填 `defaultMode`、三个模型（回填 `auto`）、`language`、`reasoning`（`DEFAULT_DRAFT`），不自动保存。
+- 恢复默认把 `DEFAULT_DRAFT` 回填到草稿：`defaultMode`、`language`、`reasoning`、三个模型（`auto`）、`allowThirdPartyTools: false` 与空白的白名单文本，不自动保存。
 - 页面顶部固定显示「请保持 Coding 预设全部开启状态，否则本插件无法工作。」；模型提示在无效时为警告色、有效时为普通提示色。
 
 ### 2.5 推理层：配置 / 自动分类 / 会话覆盖 × 阶段策略（针对 DeepSeek 优化）
@@ -340,6 +342,8 @@ assistant step 一次、单条上限 4096 字符）。它只在 `todo_write` 对
 | `verifyWorkerModel`     | 是（`auto` 或 `provider/model`） | `auto` | `auto` 派发时跟随主代理当前模型；也可填 `provider/model`                                                |
 | `language`              | 否                               | `auto` | `auto` 跟随 DSH 界面 → 系统语言 → 宿主 locale                                                           |
 | `reasoning`             | 否                               | `auto` | `auto` 每轮分类；`low`/`high`/`max` 固定基础等级；implement 固定 low、deliver 按是否阻塞取 low/high（阶段策略优先） |
+| `allowThirdPartyTools`  | 是/volatile                      | `false` | 第三方工具总开关；关闭时所有第三方工具都按可能写入处理并拒绝，白名单不能越过；DSH 默认官方内置与 `dsh-coding` 工具不受限 |
+| `thirdPartyWriteToolWhitelist` | 是/volatile                | `[]`   | 开启总开关后允许的第三方工具精确名称清单（大小写敏感，trim、去空、去重保序）；关闭总开关时不生效；DSH 默认官方内置与 `dsh-coding` 工具不受限 |
 | `maxVerifyAttempts`     | 否                               | `5`    | 允许的失败验证次数；`0` 不限制；耗尽后放行 BLOCKED 交付                                                 |
 | `maxSameFailure`        | 否                               | `2`    | 相同失败签名连续出现上限；`0` 不限制                                                                    |
 | `verificationTimeoutMs` | 否                               | `360000` | 单次验证命令超时（ms），`0` 不限制；超时记为失败                                                      |
@@ -352,7 +356,7 @@ worker 路由只有两种取值：`auto` 或显式 `provider/model`。`auto` 在
 1. 门禁是工具级边界，不按命令语义逐条判定。`bash` / `pwsh` 属于 `exec` 类，同类里既有只读检查也有能改文件的命令，插件只按类判定、无法区分——这是有意保留的能力缺口。因此 `exec` 在 requirements、plan、implement、verify 都准入，只有 `deliver` 不授予（交付只报告，不执行命令）。工具表只裁 implement 一档：deliver 的命令、verify 的写类工具仍然可见，由 `checkTool` 按准入类拒绝；双层一致在 implement 阶段成立（表里没有 `apply_patch` / `edit` / `write`，门禁也拒绝）。implement 阶段主代理可以自己跑安装、`git` 与一次性命令，但编辑文件仍然只能通过 `delegate_implement`。verify 的正式检查仍走 `run_verification` 以留下可交付的证据，临时命令只用于复现失败。工具表按名字裁剪时 `IMPLEMENT_TABLE` 同时列 `bash` 与 `pwsh`，由 `syncTable` 按平台收窄；verify worker 本身没有 shell。
 2. DSH 没有隐藏预设的开关，本插件只能在 Host 侧过滤对外花名册：worker 预设（planner / implement / verify 与带仓库指令的 verify 变体，共四个）仍在注册表中供子代理派发，但不出现在客户端预设列表。
 3. 不写自定义持久事件类型：DSH 拒绝重开含未知非 `ignorable` 事件的会话，所以投影折叠的是本插件工具已经产生的持久事件。
-4. 未分类的第三方工具不受阶段门禁约束：门禁只覆盖它能判断语义的编码工具，这样不会误伤其他插件的交互类工具。
+4. Coding lead 默认拒绝第三方工具：第三方指既不在 `TOOL_CLASSES` 已收录的名字中（含 `dsh-coding` 自有/已知工具）、又不属于 DSH 官方内置集合的扩展。官方内置的识别范围是 DSH `0.3.0-rc.1` / `0.3.0-rc.4` 官方工具目录 `tool-catalog.zh.md` 的全部 86 个同名工具名，加上 `@deepseek-ai/dsh-cua` 动态注册的 `cua`、`cua_run_code`，并保留旧别名 `subagent_fork`（属于 `TOOL_CLASSES` 自有/已知集合的工具同样不算第三方）；可用 `isThirdPartyTool` 辅助判断（`run_code` 不归第三方，由 P1 单独拦截）。只有显式开启 `allowThirdPartyTools`（默认 `false`）且工具名大小写敏感地精确列入 `thirdPartyWriteToolWhitelist`（默认 `[]`）才在 Coding lead 上放行：总开关关闭时无论白名单如何全部拒绝，开启后名单为空或未精确命中仍拒绝。由于宿主没有可靠的读写元数据，所有第三方工具都按可能写入处理，不能按工具名猜读写。官方内置工具与 `dsh-coding` 自有/已知工具不受该设置限制：`TOOL_CLASSES` 已分类的工具继续按原阶段规则判定，其余官方内置工具（含 CUA 动态工具）保持原放行；worker 仍由预设工具集决定，不受总开关影响。`run_code` 的 P1 无条件拒绝优先于白名单，PTC 根仍不支持。
 5. verify worker 的报告是子代理的声明。插件要求报告携带命令否则判失败，但无法验证该命令确实执行过；主代理可在 verify 阶段用 `read` 与 `run_verification` 复核。
 6. 交接记录（含交付记录）是模型主动写的摘要。`delivered` / `followUps` 与 goal / acceptance 一样由模型写入，插件只校验形状、去重、按 `HANDOFF_TEXT_LIMIT` / `HANDOFF_ITEMS_LIMIT` 截断，无法验证内容是否真实，交付记录也不会被自动生成或自动写回；写漏交付记录只会让下一轮缺少上下文，不会让门禁变宽松，也不会自动补上，写漏 goal / acceptance 则会让门禁拒绝。
 7. 验证预算按失败签名判定：模型换一种失败方式（不同失败测试、不同错误行或退出码）会重新计数，`maxSameFailure` 因此可能永远不耗尽，最终只能靠 `maxVerifyAttempts` 停下。

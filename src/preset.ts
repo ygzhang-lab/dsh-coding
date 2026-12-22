@@ -392,6 +392,15 @@ export async function apply(ctx: any): Promise<void> {
   const settings = ctx.dshCodingRuntime as { options: CodingConfig }
   const config = (): CodingConfig => settings.options
 
+  /** Live third-party policy shared by both tool-gate layers. */
+  const toolPolicy = () => {
+    const live = config()
+    return {
+      allowThirdPartyTools: live.allowThirdPartyTools,
+      thirdPartyWriteToolWhitelist: live.thirdPartyWriteToolWhitelist,
+    }
+  }
+
   /**
    * 主 Agent 自身是否就是配置的 planner 路由：这时 planner worker 是多余的，
    * 门禁直接放行。planner 配置为 `auto` 时主 Agent 就是 planner，直接视为真。
@@ -663,7 +672,7 @@ export async function apply(ctx: any): Promise<void> {
   ctx.effect(() => ctx.on('tools/pre-execute', async (exec: any, next: () => Promise<unknown>) => {
     const state = stateOf(exec.agent)
     if (state === undefined) return next()
-    const verdict = checkTool(state, exec.name)
+    const verdict = checkTool(state, exec.name, toolPolicy())
     if (verdict.deny !== undefined) return { kind: 'deny', reason: verdict.deny }
     return next()
   }), 'dsh-coding: pre-execute gate')
@@ -672,7 +681,7 @@ export async function apply(ctx: any): Promise<void> {
   ctx.effect(() => ctx.tools.guard((exec: any): string | undefined => {
     const state = stateOf(exec.agent)
     if (state === undefined) return undefined
-    return checkTool(state, exec.name).deny
+    return checkTool(state, exec.name, toolPolicy()).deny
   }), 'dsh-coding: stage guard')
 
   // ── Result observation: requirements evidence + structured follow-ups ────

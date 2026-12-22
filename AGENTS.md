@@ -39,13 +39,15 @@
 
 - Node.js `^24.22.3 || >=26.13.1`（`.node-version` 锁定 24.22.3，与 DSH 0.3.0-rc.1 的 engines 一致）
 - pnpm 12+
-- DSH 0.3.0-rc.1（本插件按该版本的实际契约实现，见 src/AGENTS.md 的契约表；0.2.x 宿主不再支持）
+- DSH 0.3.0-rc.1 与 0.3.0-rc.4（宿主基线以兼容矩阵为准，PTC 边界见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)；0.2.x 宿主不再支持）
 
 ```bash
 pnpm install
 pnpm typecheck   # tsc --noEmit
 pnpm build       # 生成 lib/*.js、lib/types/**、lib/client.js
 pnpm test        # 先 build，再 node --test test/*.test.mjs
+pnpm compat:check -- 0.3.0-rc.1   # 临时副本 + 隔离宿主：类型检查、完整测试、真实挂载与原生根流程
+pnpm compat:check -- 0.3.0-rc.4
 ```
 
 **测试跑的是构建产物 `lib/*.js`，不是源码。** 改完 `src/` 必须先 `pnpm build` 再跑测试，否则测的是旧代码；测试矩阵与验证步骤细节见 [test/AGENTS.md](test/AGENTS.md)。

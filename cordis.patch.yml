@@ -31,6 +31,11 @@
         language: auto
         # auto classifies each turn; low/high/max pin every turn.
         reasoning: auto
+        # 第三方工具默认关闭：总开关为 false 时白名单不能放行；所有第三方都按可能写入处理。
+        # DSH 官方内置工具与 dsh-coding 自有工具不受该开关影响。
+        allowThirdPartyTools: false
+        # 总开关开启后，仅放行精确命中该名单的第三方工具名。
+        thirdPartyWriteToolWhitelist: []
         # 验证失败重试预算：0 表示不限制。耗尽后允许 BLOCKED 交付，避免死循环。
         maxVerifyAttempts: 5
         # 连续相同失败签名上限：0 表示不限制。

@@ -17,6 +17,7 @@ import {
   IMPLEMENT_TABLE,
   STAGES_BY_MODE,
   entryStage,
+  isThirdPartyTool,
   stageAdmits,
   stageInMode,
   stagePath,
@@ -122,6 +123,14 @@ export interface AdvanceCheck {
 /** A denial produced by the stage policy, with the guidance the model needs. */
 export interface ToolVerdict {
   readonly deny?: string
+}
+
+/** Live configuration facts the tool gate needs for third-party tools. */
+export interface ToolPolicyOptions {
+  /** Master switch; only `true` enables third-party tools. Defaults to off. */
+  readonly allowThirdPartyTools?: boolean
+  /** Exact third-party tool names trusted while the master switch is on. */
+  readonly thirdPartyWriteToolWhitelist?: readonly string[]
 }
 
 /** Build the initial state of a session in one mode. */
@@ -632,14 +641,51 @@ function remedy(stage: CodingStage, kind: string, mode: CodingMode): string {
 /**
  * The single policy decision shared by the friendly waterfall listener and the
  * monotonic guard. Both evaluate this function, so they can never disagree.
+ * The reserved PTC root entry `run_code` is refused unconditionally here,
+ * before the unknown-tool pass-through: this is a fail-closed host boundary,
+ * not a stage gate, because PTC sessions are not a supported Coding path.
+ * Unclassified third-party tools are denied by default and admitted only when
+ * the master switch is explicitly on and the exact name is whitelisted; every
+ * third-party tool is treated as a possible write tool. Official host tools
+ * outside the classified set pass through, and classified tools keep their
+ * stage policy.
  * @param state - live session state of the calling agent.
  * @param toolName - tool being dispatched.
+ * @param options - live third-party policy; omitted means the safe defaults.
  * @returns a denial message, or an empty verdict when the call may proceed.
  */
-export function checkTool(state: CodingState, toolName: string): ToolVerdict {
+export function checkTool(state: CodingState, toolName: string, options: ToolPolicyOptions = {}): ToolVerdict {
+  // `run_code` belongs to the host's PTC root, not to a stage or a third-party plugin.
+  if (toolName === 'run_code') {
+    return {
+      deny: 'dsh-coding: the PTC tool root is not supported; run_code is disabled for Coding sessions. '
+        + 'Switch the host back to the native tool registry (tool-registry-native) and use the native Coding tools.',
+    }
+  }
   const kind = toolClass(toolName)
-  // Unknown tools belong to other plugins; this gate does not own their semantics.
-  if (kind === undefined) return {}
+  if (kind === undefined) {
+    // Official host tools without a class keep their previous pass-through.
+    if (!isThirdPartyTool(toolName)) return {}
+    if (options.allowThirdPartyTools !== true) {
+      return {
+        deny: `dsh-coding: ${toolName} is a third-party tool, and third-party tools are not allowed in Coding sessions: `
+          + 'allowThirdPartyTools is false. Official DSH host built-in tools and dsh-coding tools are not affected. '
+          + 'To allow this third-party tool, explicitly set allowThirdPartyTools to true and add its exact name to '
+          + 'thirdPartyWriteToolWhitelist; every third-party tool is treated as a possible write tool.',
+      }
+    }
+    const whitelist = options.thirdPartyWriteToolWhitelist
+    if (!Array.isArray(whitelist) || !whitelist.includes(toolName)) {
+      return {
+        deny: `dsh-coding: ${toolName} is a third-party tool that is not trusted in this Coding session: `
+          + 'thirdPartyWriteToolWhitelist does not include its exact name. Every third-party tool is treated as a '
+          + 'possible write tool; allowThirdPartyTools is on, but the tool stays denied until '
+          + `thirdPartyWriteToolWhitelist lists ${toolName} exactly. `
+          + 'Official DSH host built-in tools and dsh-coding tools are not affected by this policy.',
+      }
+    }
+    return {}
+  }
   if (kind === 'stage' || kind === 'mode' || kind === 'reasoning') return {}
   if (stageAdmits(state.stage, kind)) return {}
   const reason =

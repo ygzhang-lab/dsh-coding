@@ -92,6 +92,9 @@ export interface Draft {
   readonly verifyWorkerModel: string
   readonly language: string
   readonly reasoning: string
+  readonly allowThirdPartyTools: boolean
+  /** 多行文本草稿：每行一个工具名；保存时才拆分清洗，避免受控输入吞掉换行。 */
+  readonly thirdPartyWriteToolWhitelist: string
 }
 
 /**
@@ -106,6 +109,44 @@ export const DEFAULT_DRAFT: Draft = {
   verifyWorkerModel: WORKER_AUTO,
   language: 'auto',
   reasoning: 'auto',
+  allowThirdPartyTools: false,
+  thirdPartyWriteToolWhitelist: '',
+}
+
+/**
+ * Parse the whitelist textarea into exact tool names: one per line, trimmed,
+ * blanks dropped, duplicates removed keeping the first occurrence. Case is
+ * preserved because matching is exact.
+ */
+export function parseThirdPartyWhitelist(text: string): string[] {
+  const names: string[] = []
+  const seen = new Set<string>()
+  for (const line of text.split(/\r?\n/u)) {
+    const name = line.trim()
+    if (name === '' || seen.has(name)) continue
+    seen.add(name)
+    names.push(name)
+  }
+  return names
+}
+
+/**
+ * Canonical multiline text for a stored/served whitelist value: strings only,
+ * trimmed, blanks dropped, duplicates removed keeping order. A non-array value
+ * is the empty whitelist.
+ */
+export function thirdPartyWhitelistText(raw: unknown): string {
+  if (!Array.isArray(raw)) return ''
+  const names: string[] = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const name = entry.trim()
+    if (name === '' || seen.has(name)) continue
+    seen.add(name)
+    names.push(name)
+  }
+  return names.join('\n')
 }
 
 /** One selectable `provider/model` route from the configured model catalog. */
@@ -172,6 +213,8 @@ export function draftOf(value: Record<string, unknown> | undefined): Draft {
     verifyWorkerModel: fieldOf(value, 'verifyWorkerModel'),
     language: fieldOf(value, 'language', 'auto'),
     reasoning: fieldOf(value, 'reasoning', 'auto'),
+    allowThirdPartyTools: value?.allowThirdPartyTools === true,
+    thirdPartyWriteToolWhitelist: thirdPartyWhitelistText(value?.thirdPartyWriteToolWhitelist),
   }
 }
 
@@ -287,7 +330,12 @@ export function routeInCatalog(route: string, options: readonly ModelOption[]): 
  * @param served - the accepted Host value the form was built from.
  * @returns the ordered operations.
  */
-export function buildConfigOps(draft: Draft, served: Record<string, unknown> = { language: draft.language, reasoning: draft.reasoning }): CodingConfigOp[] {
+export function buildConfigOps(draft: Draft, served: Record<string, unknown> = {
+  language: draft.language,
+  reasoning: draft.reasoning,
+  allowThirdPartyTools: draft.allowThirdPartyTools,
+  thirdPartyWriteToolWhitelist: [],
+}): CodingConfigOp[] {
   const ops: CodingConfigOp[] = [
     { op: 'set', path: ['defaultMode'], value: draft.defaultMode },
     { op: 'set', path: ['implementWorkerModel'], value: draft.implementWorkerModel.trim() },
@@ -296,6 +344,10 @@ export function buildConfigOps(draft: Draft, served: Record<string, unknown> = {
   ]
   if ('language' in served) ops.push({ op: 'set', path: ['language'], value: draft.language })
   if ('reasoning' in served) ops.push({ op: 'set', path: ['reasoning'], value: draft.reasoning })
+  if ('allowThirdPartyTools' in served) ops.push({ op: 'set', path: ['allowThirdPartyTools'], value: draft.allowThirdPartyTools })
+  if ('thirdPartyWriteToolWhitelist' in served) {
+    ops.push({ op: 'set', path: ['thirdPartyWriteToolWhitelist'], value: parseThirdPartyWhitelist(draft.thirdPartyWriteToolWhitelist) })
+  }
   return ops
 }
 
@@ -425,6 +477,8 @@ export function CodingConfigPage(props: CodingConfigPageProps): ReactElement {
     || draft.verifyWorkerModel !== fieldOf(value, 'verifyWorkerModel')
     || draft.language !== fieldOf(value, 'language', 'auto')
     || draft.reasoning !== fieldOf(value, 'reasoning', 'auto')
+    || draft.allowThirdPartyTools !== (value?.allowThirdPartyTools === true)
+    || draft.thirdPartyWriteToolWhitelist !== thirdPartyWhitelistText(value?.thirdPartyWriteToolWhitelist)
   const commands = commandLines(value['verificationCommands'])
   const readOnly = snapshot.writable !== true
   const probeSummary: readonly ProviderProbe[] = catalog.status === 'ready'
@@ -546,6 +600,43 @@ export function CodingConfigPage(props: CodingConfigPageProps): ReactElement {
             return h('option', { key: option, value: option }, label)
           }),
         ),
+      )
+      : null,
+    'allowThirdPartyTools' in value
+      ? field(
+        'dsh-coding-allow-third-party-tools',
+        t('config.allowThirdPartyTools'),
+        t('config.allowThirdPartyToolsHint'),
+        h('input', {
+          id: 'dsh-coding-allow-third-party-tools',
+          type: 'checkbox',
+          className: 'dsh-coding-checkbox',
+          checked: draft.allowThirdPartyTools,
+          disabled: readOnly,
+          onChange: (event: { target: { checked: boolean } }) => {
+            setDraft(current => ({ ...current, allowThirdPartyTools: event.target.checked }))
+            setStatus('idle')
+          },
+        }),
+      )
+      : null,
+    'thirdPartyWriteToolWhitelist' in value
+      ? field(
+        'dsh-coding-third-party-write-tool-whitelist',
+        t('config.thirdPartyWriteToolWhitelist'),
+        t('config.thirdPartyWriteToolWhitelistHint'),
+        h('textarea', {
+          id: 'dsh-coding-third-party-write-tool-whitelist',
+          className: 'dsh-coding-input dsh-coding-textarea',
+          rows: 3,
+          value: draft.thirdPartyWriteToolWhitelist,
+          disabled: readOnly,
+          placeholder: t('config.thirdPartyWriteToolWhitelistPlaceholder'),
+          onChange: (event: { target: { value: string } }) => {
+            setDraft(current => ({ ...current, thirdPartyWriteToolWhitelist: event.target.value }))
+            setStatus('idle')
+          },
+        }),
       )
       : null,
     h(

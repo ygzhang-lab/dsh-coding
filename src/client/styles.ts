@@ -251,6 +251,32 @@ const CSS = `
   border-color: var(--dsw-alias-state-warn-primary);
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-state-warn-primary);
 }
+/* Checkbox: compact control inheriting the page's accent and cursor. */
+.dsh-coding-checkbox {
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  align-self: flex-start;
+  accent-color: var(--dsw-alias-state-business-primary);
+  cursor: pointer;
+}
+.dsh-coding-checkbox:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.dsh-coding-checkbox:disabled {
+  cursor: default;
+}
+/* Multiline input: release the fixed single-line height of .dsh-coding-input. */
+.dsh-coding-textarea {
+  height: auto;
+  min-height: 88px;
+  padding: 10px 14px;
+  line-height: 18px;
+  resize: vertical;
+}
 .dsh-coding-notice { margin: 0; font-size: 12px; line-height: 18px; }
 .dsh-coding-notice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dsh-coding-mono {

@@ -2,6 +2,31 @@
 
 本文件记录 DSH Coding 编程智能体的版本变更。版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），`rc` 后缀表示预发布版本；小节按发布时间倒序排列，最新的版本在最前。
 
+## 0.3.0（2026-12-22）
+
+对应标签 `v0.3.0`；`package.json` 版本为 `0.3.0`。本版是兼容性、安全边界和第三方工具治理的次版本更新，发布由 GitHub Actions 完成。
+
+### 新增
+
+- 双版本兼容基线：新增 `scripts/version-compat.mjs` 矩阵 runner、`pnpm compat:check -- <版本>` 命令与 [docs/COMPATIBILITY.md](COMPATIBILITY.md)，面向 DSH `0.3.0-rc.1` 与 `0.3.0-rc.4`。每个版本在系统临时目录的副本里安装目标宿主、执行 typecheck、构建与完整测试，再安装真实宿主并搭建隔离 profile，验证真实挂载与 `codex → implement` 原生流程（`NATIVE FLOW OK`，implement 工具表为七件套）；`0.3.0-rc.4` 额外运行 `scripts/ptc-guard-probe.mjs` 真实 PTC 根负向探针。仓库自身的依赖、lockfile 与真实 `desktop` profile 均不被改动。
+- CI：新增 `.github/workflows/compat.yml`（`pull_request`、`push` 到 `main`、`workflow_call`），矩阵覆盖 rc.1 / rc.4；`publish.yml` 的 `publish` job 通过 `needs: compatibility` 依赖该兼容检查，任一版本失败则不发布。
+
+### 安全修复
+
+- P1（PTC 根 fail-closed）：Coding 的 `checkTool` 对保留入口 `run_code` 在判定最前无条件返回 `deny`，明确不支持 PTC 根并提示切回 native tool registry；`pre-execute` 与 guard 共用该判定，不改阶段契约、工具分类或工具表。`0.3.0-rc.4` 的真实 PTC 负向探针（`PTC GUARD OK`）确认程序未执行、标记文件不落盘。
+- P2（第三方工具保守门禁）：新增 volatile 配置字段 `allowThirdPartyTools`（默认 `false`）与 `thirdPartyWriteToolWhitelist`（默认 `[]`）及插件页可视化控件。第三方工具一律按可能写入处理：总开关关闭时全部拒绝且白名单不生效；开启后仅放行总开关为 `true` 且工具名大小写敏感地精确命中白名单的调用。`dsh-coding` 自有/已知工具、DSH 官方内置工具与 worker 不受影响（worker 仍由预设工具集决定）；`run_code` 的 P1 拒绝优先于白名单。
+
+### 维护修复
+
+- 官方内置工具分类扩展为完整官方集合（`src/core/stages.ts` 的 `OFFICIAL_TOOL_NAMES`）：`TOOL_CLASSES` 的全部键（`dsh-coding` 自有/已知工具）、DSH `0.3.0-rc.1` / `0.3.0-rc.4` 官方工具目录 `tool-catalog.zh.md` 的全部 86 个同名工具，以及 `@deepseek-ai/dsh-cua` 动态注册的 `cua`、`cua_run_code`，并保留旧别名 `subagent_fork`。修复官方内置 `cua_run_code` 等工具在 Coding 会话中被误归第三方而拒绝的问题；`run_code` 仍由 P1 无条件拒绝，不在白名单放行范围。官方工具目录升级时需同步该清单。
+- `scripts/version-compat.mjs` 消除 Windows 上的 `DEP0190` / `DeprecationWarning`：经 pnpm 运行（`pnpm compat:check`）时优先使用注入的 `npm_execpath`，JS 入口用 `process.execPath` 运行、存在的原生可执行入口（如本机 `pnpm.exe`，排除 `.cmd` / `.bat`）直接 `spawn`；只有无可用入口或入口为批处理时才回落原 `pnpm.cmd` + `shell:true` 路径。
+
+### 验证
+
+- `pnpm typecheck` 通过；完整测试 **359/359** 通过（此前 358 项，加上新增的官方内置工具放行与第三方工具门禁测试）。
+- `pnpm compat:check -- 0.3.0-rc.1` 与 `pnpm compat:check -- 0.3.0-rc.4` 均退出 0：两版各 359/359 测试通过，真实隔离挂载成功，原生流程七件套输出 `NATIVE FLOW OK`；rc.4 额外输出 `PTC GUARD OK`（真实 PTC 根下 `run_code` 被拒且标记未落盘）。两版日志中均无 `DEP0190` / `DeprecationWarning`。
+- 发布边界：升级后应完整退出并重启 DSH，运行中的进程才会加载新版本；PTC 根仍不是支持路径，兼容矩阵覆盖的是 rc.1 / rc.4 默认原生流程与 rc.4 P1 PTC 负向。官方工具目录或 CUA 升级时，需同步 `OFFICIAL_TOOL_NAMES` 清单，避免官方内置工具被误归第三方。
+
 ## 0.2.1（2026-12-15）
 
 对应标签 `v0.2.1`；`package.json` 版本为 `0.2.1`。本版是 0.3.0 适配后的行为微调：启用 `todo_write` 的清单提醒，修正模型可见的 planner 路由与交付记录文案，并说明 `targeted` 与 `package` 默认是同一命令，避免重复验证。不新增 `CodingConfig` 字段、Session 事件或 worker 预设；只调整预设内的 `tool-todo` 配置。

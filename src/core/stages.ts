@@ -111,12 +111,131 @@ const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
 }
 
 /**
- * Classify a tool. Unknown (third-party) tools stay `undefined`: the gate owns
- * the coding toolset it can reason about and never silently blocks an
- * extension whose semantics it does not know.
+ * Classify a tool. Unknown tools stay `undefined`: this function only reports
+ * the stage class, while `checkTool` decides the third-party policy from
+ * {@link isThirdPartyTool}.
  */
 export function toolClass(name: string): ToolClass | undefined {
   return TOOL_CLASSES[name]
+}
+
+/**
+ * Official tool names: every classified tool (DSH host built-ins plus the
+ * dsh-coding verbs), the complete official host tool catalog of DSH
+ * 0.3.0-rc.1/rc.4 (not just the tools the default Coding preset shows), and
+ * the CUA tools registered dynamically by `@deepseek-ai/dsh-cua`. `run_code`
+ * is reserved for the PTC boundary: it is not a third-party tool and stays
+ * denied by its own rule.
+ *
+ * 来源：DSH 0.3.0-rc.1/rc.4 官方 tool-catalog（docs/tool-catalog.zh.md，两版
+ * 均为下列 86 个名字）+ `@deepseek-ai/dsh-cua` 动态工具 cua / cua_run_code；
+ * 官方插件/CUA 升级后需同步此清单。`subagent_fork` 不在目录中，沿用旧清单
+ * 保留为官方名，避免把既有放行变成第三方拒绝。
+ */
+const OFFICIAL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...Object.keys(TOOL_CLASSES),
+  // DSH 0.3.0-rc.1/rc.4 官方 tool-catalog，按工具目录字母序。
+  'apply_patch',
+  'ask_user_question',
+  'bash',
+  'change_host',
+  'cordis_inspect',
+  'create_goal',
+  'document_convert',
+  'document_recalculate',
+  'document_render',
+  'edit',
+  'enter_worktree',
+  'exit_plan_mode',
+  'exit_worktree',
+  'get_goal',
+  'glob',
+  'grep',
+  'im_history',
+  'im_members',
+  'im_read',
+  'im_read_file',
+  'im_read_image',
+  'im_reply',
+  'im_send',
+  'im_send_file',
+  'interrupt_agent',
+  'job_kill',
+  'job_list',
+  'job_output',
+  'list_agents',
+  'list_host',
+  'list_mcp_resource_templates',
+  'list_mcp_resources',
+  'list_session',
+  'list_subagent_models',
+  'list_workspace',
+  'load_workspace_dependencies',
+  'lsp',
+  'plugin_manager',
+  'plugin_market',
+  'present',
+  'pwsh',
+  'ralph',
+  'read',
+  'read_image',
+  'read_mcp_resource',
+  'run_code',
+  'schedule_create',
+  'schedule_edit',
+  'schedule_list',
+  'schedule_view',
+  'send_message',
+  'session_event_read',
+  'session_event_search',
+  'session_event_trace',
+  'session_search',
+  'session_send_message',
+  'session_trace',
+  'skill',
+  'stagehand_act',
+  'stagehand_extract',
+  'stagehand_navigate',
+  'stagehand_observe',
+  'stagehand_screenshot',
+  'stagehand_tabs',
+  'str_replace_editor',
+  'subagent',
+  'subagent_oar',
+  'team_task_create',
+  'team_task_get',
+  'team_task_list',
+  'team_task_update',
+  'terminal_close',
+  'terminal_list',
+  'terminal_open',
+  'terminal_read',
+  'terminal_send',
+  'terminal_signal',
+  'todo_write',
+  'update_goal',
+  'user_terminal_list',
+  'user_terminal_read',
+  'wait_agent',
+  'web_fetch',
+  'web_search',
+  'workflow',
+  'write',
+  // `@deepseek-ai/dsh-cua` 动态注册，不在官方工具目录中。
+  'cua',
+  'cua_run_code',
+  // 旧清单保留的官方别名，不在 rc.1/rc.4 目录中。
+  'subagent_fork',
+])
+
+/**
+ * Whether a tool name belongs to a third party. The policy is conservative:
+ * anything outside the official set is third-party and is treated as a
+ * possible write tool. `run_code` answers `false`; its unconditional PTC
+ * denial is handled separately by `checkTool`.
+ */
+export function isThirdPartyTool(toolName: string): boolean {
+  return !OFFICIAL_TOOL_NAMES.has(toolName)
 }
 
 /** Classes each stage admits for the lead agent. */

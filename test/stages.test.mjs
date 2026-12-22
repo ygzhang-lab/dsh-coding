@@ -14,6 +14,8 @@ import {
   stageSignature,
 } from '../lib/core/contract.js'
 import {
+  CODING_MODES,
+  CODING_STAGES,
   IMPLEMENT_TABLE,
   STAGES_BY_MODE,
   TOOL,
@@ -22,6 +24,7 @@ import {
   asCheckpoint,
   asStage,
   entryStage,
+  isThirdPartyTool,
   needsWorkspaceInstructions,
   stageAdmits,
   stageInMode,
@@ -170,11 +173,201 @@ test('plan stage denies apply_patch with an actionable reason', () => {
   assert.equal('ask' in verdict, false)
 })
 
-test('unknown third-party tools are not blocked by the stage gate', () => {
-  const current = state()
-  applyStage(current, 'plan', 'test')
-  assert.equal(checkTool(current, 'some_plugin_tool').deny, undefined)
-  assert.equal(toolClass('some_plugin_tool'), undefined)
+test('isThirdPartyTool excludes official host tools, dsh-coding tools, and run_code', () => {
+  const classified = [
+    'read', 'read_image', 'glob', 'grep', 'web_search', 'web_fetch', 'job_output', 'job_list', 'skill',
+    'list_agents', 'list_subagent_models', 'todo_write', 'write', 'edit', 'apply_patch', 'bash', 'pwsh',
+    'job_kill', 'terminal_open', 'terminal_read', 'terminal_signal', 'run_verification', 'delegate_verify',
+    'delegate_implement', 'delegate_plan', 'coding_stage', 'coding_mode', 'coding_reasoning', 'coding_handoff',
+  ]
+  for (const name of classified) {
+    assert.notEqual(toolClass(name), undefined, `${name} is a classified tool`)
+    assert.equal(isThirdPartyTool(name), false, `${name} is not third-party`)
+  }
+  // DSH 0.3.0-rc.1/rc.4 官方 tool-catalog 的全部 86 个名字 + @deepseek-ai/dsh-cua 动态工具。
+  const officialCatalog = [
+    'apply_patch', 'ask_user_question', 'bash', 'change_host', 'cordis_inspect', 'create_goal',
+    'document_convert', 'document_recalculate', 'document_render', 'edit', 'enter_worktree', 'exit_plan_mode',
+    'exit_worktree', 'get_goal', 'glob', 'grep', 'im_history', 'im_members', 'im_read', 'im_read_file',
+    'im_read_image', 'im_reply', 'im_send', 'im_send_file', 'interrupt_agent', 'job_kill', 'job_list', 'job_output',
+    'list_agents', 'list_host', 'list_mcp_resource_templates', 'list_mcp_resources', 'list_session',
+    'list_subagent_models', 'list_workspace', 'load_workspace_dependencies', 'lsp', 'plugin_manager', 'plugin_market',
+    'present', 'pwsh', 'ralph', 'read', 'read_image', 'read_mcp_resource', 'run_code', 'schedule_create',
+    'schedule_edit', 'schedule_list', 'schedule_view', 'send_message', 'session_event_read', 'session_event_search',
+    'session_event_trace', 'session_search', 'session_send_message', 'session_trace', 'skill', 'stagehand_act',
+    'stagehand_extract', 'stagehand_navigate', 'stagehand_observe', 'stagehand_screenshot', 'stagehand_tabs',
+    'str_replace_editor', 'subagent', 'subagent_oar', 'team_task_create', 'team_task_get', 'team_task_list',
+    'team_task_update', 'terminal_close', 'terminal_list', 'terminal_open', 'terminal_read', 'terminal_send',
+    'terminal_signal', 'todo_write', 'update_goal', 'user_terminal_list', 'user_terminal_read', 'wait_agent',
+    'web_fetch', 'web_search', 'workflow', 'write',
+  ]
+  const cuaTools = ['cua', 'cua_run_code']
+  assert.equal(officialCatalog.length, 86, 'the official catalog covers all 86 rc.1/rc.4 tool names')
+  assert.equal(new Set([...officialCatalog, ...cuaTools]).size, 88, 'the 86 catalog tools plus 2 CUA tools are distinct')
+  for (const name of [...officialCatalog, ...cuaTools]) {
+    assert.equal(isThirdPartyTool(name), false, `${name} is an official tool`)
+    if (!classified.includes(name)) {
+      assert.equal(toolClass(name), undefined, `${name} has no stage class`)
+    }
+  }
+  assert.equal(isThirdPartyTool('subagent_fork'), false, 'the legacy official alias stays official')
+  assert.equal(toolClass('subagent_fork'), undefined, 'subagent_fork has no stage class')
+  for (const name of Object.values(TOOL)) {
+    assert.equal(isThirdPartyTool(name), false, `${name} is owned by dsh-coding`)
+  }
+  assert.equal(isThirdPartyTool('run_code'), false, 'run_code is reserved for the P1 PTC boundary')
+  assert.equal(isThirdPartyTool('some_plugin_tool'), true)
+  assert.equal(isThirdPartyTool('some_plugin_tool_2'), true)
+})
+
+test('P2 official tools pass checkTool in every mode and stage while third-party tools stay denied', () => {
+  // Names the narrow legacy official list wrongly treated as third-party.
+  const previouslyBlocked = [
+    'cua_run_code', 'cua', 'ask_user_question', 'exit_plan_mode', 'schedule_create', 'plugin_manager',
+    'str_replace_editor',
+  ]
+  for (const mode of CODING_MODES) {
+    for (const stage of CODING_STAGES) {
+      const where = `${mode}/${stage}`
+      const current = state(mode)
+      current.stage = stage
+      for (const name of previouslyBlocked) {
+        assert.equal(toolClass(name), undefined, `${name} stays unclassified in ${where}`)
+        assert.deepEqual(checkTool(current, name), {}, `${name} is allowed with options omitted in ${where}`)
+        for (const options of [
+          {},
+          { allowThirdPartyTools: false },
+          { allowThirdPartyTools: false, thirdPartyWriteToolWhitelist: [name] },
+          { allowThirdPartyTools: true },
+          { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: [] },
+          { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: ['some_other_tool'] },
+        ]) {
+          assert.deepEqual(
+            checkTool(current, name, options),
+            {},
+            `${name} is allowed with ${JSON.stringify(options)} in ${where}`,
+          )
+        }
+      }
+      // P1 stays first: no options shape or whitelist admits run_code.
+      const expected = checkTool(current, 'run_code').deny
+      assert.equal(typeof expected, 'string', `run_code is denied by default in ${where}`)
+      for (const options of [
+        {},
+        { allowThirdPartyTools: false },
+        { allowThirdPartyTools: false, thirdPartyWriteToolWhitelist: ['run_code'] },
+        { allowThirdPartyTools: true },
+        { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: ['run_code'] },
+      ]) {
+        assert.equal(
+          checkTool(current, 'run_code', options).deny,
+          expected,
+          `run_code keeps its P1 denial with ${JSON.stringify(options)} in ${where}`,
+        )
+      }
+      // A genuinely third-party name keeps the default denial next to the official tools.
+      assert.equal(typeof checkTool(current, 'some_plugin_tool').deny, 'string', `third-party stays denied in ${where}`)
+    }
+  }
+})
+
+test('third-party tools need the master switch and an exact whitelist in every mode and stage', () => {
+  const tool = 'some_plugin_tool'
+  for (const mode of CODING_MODES) {
+    for (const stage of CODING_STAGES) {
+      const where = `${mode}/${stage}`
+      const current = state(mode)
+      current.stage = stage
+
+      // No options, or an explicit false switch: fail closed regardless of whitelist.
+      const fallback = checkTool(current, tool)
+      assert.equal(typeof fallback.deny, 'string', `default deny in ${where}`)
+      assert.match(fallback.deny, /allowThirdPartyTools/, `the master switch is named in ${where}`)
+      assert.match(fallback.deny, /third-party/i, `the reason names third-party tools in ${where}`)
+      assert.match(fallback.deny, /built-in|dsh-coding/i, `official tools are unaffected in ${where}`)
+      assert.match(fallback.deny, /whitelist/i, `the whitelist is named as the second step in ${where}`)
+      assert.equal('ask' in fallback, false, `the default denial is not an ask in ${where}`)
+      assert.deepEqual(Object.keys(fallback), ['deny'], `the verdict is deny-only in ${where}`)
+      assert.equal(toolClass(tool), undefined, `${tool} stays unclassified in ${where}`)
+      assert.deepEqual(checkTool(current, tool, {}), fallback, `empty options fail closed in ${where}`)
+      assert.deepEqual(
+        checkTool(current, tool, { allowThirdPartyTools: false, thirdPartyWriteToolWhitelist: [tool] }),
+        fallback,
+        `the master switch overrides a whitelist hit in ${where}`,
+      )
+
+      // Master switch on, but the whitelist is empty or lacks the exact name.
+      const missing = checkTool(current, tool, { allowThirdPartyTools: true })
+      assert.equal(typeof missing.deny, 'string', `empty whitelist denies in ${where}`)
+      assert.match(missing.deny, /thirdPartyWriteToolWhitelist/, `the whitelist is named in ${where}`)
+      assert.match(missing.deny, /exact/i, `the match is exact in ${where}`)
+      assert.match(missing.deny, /write/i, `third-party tools are treated as writes in ${where}`)
+      assert.equal('ask' in missing, false, `the empty-whitelist denial is not an ask in ${where}`)
+      assert.deepEqual(Object.keys(missing), ['deny'], `the verdict is deny-only in ${where}`)
+      assert.deepEqual(
+        checkTool(current, tool, { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: [] }),
+        missing,
+        `an explicit empty whitelist denies in ${where}`,
+      )
+      for (const whitelist of [['other_plugin_tool'], [` ${tool} `], [`${tool} `], [tool.toUpperCase()], ['']]) {
+        const verdict = checkTool(current, tool, { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: whitelist })
+        assert.deepEqual(verdict, missing, `${JSON.stringify(whitelist)} does not match exactly in ${where}`)
+        assert.equal('ask' in verdict, false, `a near miss is denied, not asked in ${where}`)
+      }
+
+      // Only the explicit on-switch plus an exact whitelist entry admits the call.
+      assert.deepEqual(
+        checkTool(current, tool, { allowThirdPartyTools: true, thirdPartyWriteToolWhitelist: [tool] }),
+        {},
+        `an exact whitelist hit is allowed in ${where}`,
+      )
+      assert.equal(
+        checkTool(current, tool, {
+          allowThirdPartyTools: true,
+          thirdPartyWriteToolWhitelist: ['other_plugin_tool', tool],
+        }).deny,
+        undefined,
+        `a later exact entry also admits the tool in ${where}`,
+      )
+    }
+  }
+})
+
+test('run_code keeps its P1 PTC denial even when whitelisted as a third-party tool', () => {
+  for (const mode of CODING_MODES) {
+    for (const stage of CODING_STAGES) {
+      const current = state(mode)
+      current.stage = stage
+      const expected = checkTool(current, 'run_code').deny
+      const verdict = checkTool(current, 'run_code', {
+        allowThirdPartyTools: true,
+        thirdPartyWriteToolWhitelist: ['run_code'],
+      })
+      assert.equal(verdict.deny, expected, `P1 keeps priority over the P2 whitelist in ${mode}/${stage}`)
+      assert.match(verdict.deny, /PTC/, `the PTC root is named in ${mode}/${stage}`)
+      assert.match(verdict.deny, /run_code/, `run_code is named in ${mode}/${stage}`)
+      assert.match(verdict.deny, /native/i, `native tools are named in ${mode}/${stage}`)
+      assert.equal('ask' in verdict, false, `the PTC denial is not an ask in ${mode}/${stage}`)
+      assert.deepEqual(Object.keys(verdict), ['deny'], `the PTC verdict is deny-only in ${mode}/${stage}`)
+    }
+  }
+})
+
+test('the reserved PTC root entry run_code is always denied without asking', () => {
+  for (const mode of CODING_MODES) {
+    for (const stage of CODING_STAGES) {
+      const current = state(mode)
+      current.stage = stage
+      const verdict = checkTool(current, 'run_code')
+      assert.equal(typeof verdict.deny, 'string', `run_code must be denied in ${mode}/${stage}`)
+      assert.match(verdict.deny, /PTC/, `the denial names the PTC root in ${mode}/${stage}`)
+      assert.match(verdict.deny, /run_code/, `the denial names run_code in ${mode}/${stage}`)
+      assert.match(verdict.deny, /native/i, `the denial points back to native tools in ${mode}/${stage}`)
+      assert.doesNotMatch(verdict.deny, /ask/i, `the denial is a rule, not an approval question in ${mode}/${stage}`)
+      assert.equal('ask' in verdict, false, `the verdict carries no ask key in ${mode}/${stage}`)
+      assert.deepEqual(Object.keys(verdict), ['deny'], `the verdict is deny-only in ${mode}/${stage}`)
+    }
+  }
 })
 
 test('implement gate requires a structured task list', () => {

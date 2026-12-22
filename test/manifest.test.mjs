@@ -73,6 +73,8 @@ test('the patch declares the Coding preset and four explicit worker presets', as
   assert.equal(settings.name, 'dsh-coding')
   assert.equal(settings.config.defaultMode, 'auto')
   assert.equal(settings.config.reasoning, 'auto')
+  assert.equal(settings.config.allowThirdPartyTools, false, 'third-party tools stay off by default')
+  assert.deepEqual(settings.config.thirdPartyWriteToolWhitelist, [], 'nothing is trusted until listed')
   assert.equal(settings.config.implementWorkerModel, 'auto', 'workers follow the lead model out of the box')
   assert.equal(settings.config.plannerWorkerModel, 'auto')
   assert.equal(settings.config.verifyWorkerModel, 'auto')
@@ -124,6 +126,8 @@ test('the settings service activates from the patch row and keeps every worker r
     verifyWorkerModel: row.config.verifyWorkerModel,
     language: row.config.language,
     reasoning: row.config.reasoning,
+    allowThirdPartyTools: row.config.allowThirdPartyTools ?? false,
+    thirdPartyWriteToolWhitelist: row.config.thirdPartyWriteToolWhitelist ?? [],
     requirePlanner: row.config.requirePlanner ?? 'complex',
     maxVerifyAttempts: row.config.maxVerifyAttempts ?? 5,
     maxSameFailure: row.config.maxSameFailure ?? 2,

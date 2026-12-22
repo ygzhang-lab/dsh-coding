@@ -78,6 +78,19 @@ export interface CodingConfig {
    */
   readonly reasoning: ReasoningMode
   /**
+   * Master switch for third-party tools (tools that are neither DSH host
+   * built-ins nor owned by dsh-coding). Defaults to `false`: while it is off,
+   * the whitelist below cannot admit anything. Every third-party tool is
+   * treated as a possible write tool; official host and plugin tools are not
+   * affected by this switch.
+   */
+  readonly allowThirdPartyTools: boolean
+  /**
+   * Exact tool names trusted once the master switch is on. Defaults to `[]`;
+   * a third-party tool is admitted only when its name matches an entry exactly.
+   */
+  readonly thirdPartyWriteToolWhitelist: readonly string[]
+  /**
    * Verification-failure retry budget of one session: every failed verification
    * spends one attempt, and once the budget is gone the runtime delivers a
    * blocked result that names the failure instead of looping forever. `0` means
@@ -126,6 +139,10 @@ export const Config: z<Config> = z.object({
   // Volatile: the plugin page switches the level in place, and every stage's
   // reasoning decision reads the live value.
   reasoning: z.union(REASONING_MODES as unknown as ReasoningMode[]).default('auto').volatile(),
+  // Volatile: the plugin page edits the third-party policy in place, and the
+  // gate reads the live value on every tool call. Both default conservatively.
+  allowThirdPartyTools: z.boolean().default(false).volatile(),
+  thirdPartyWriteToolWhitelist: z.array(z.string()).default([]).volatile(),
   // Retry budgets of the verify loop; a blocked delivery is the exit that keeps
   // a failing run from looping. Change them in the bundle's patch config.
   maxVerifyAttempts: z.natural().default(5),
@@ -183,6 +200,17 @@ export const configJsonSchema = {
       enum: [...REASONING_MODES],
       default: 'auto',
       description: 'Reasoning level: auto classifies each turn; low, high, and max pin every turn.',
+    },
+    allowThirdPartyTools: {
+      type: 'boolean',
+      default: false,
+      description: 'Allow third-party tools in Coding lead sessions; false denies them all and ignores the whitelist. Official DSH host and dsh-coding tools are unaffected.',
+    },
+    thirdPartyWriteToolWhitelist: {
+      type: 'array',
+      items: { type: 'string' },
+      default: [],
+      description: 'Exact third-party tool names trusted when allowThirdPartyTools is true; every third-party tool is treated as a possible write tool.',
     },
     maxVerifyAttempts: {
       type: 'integer',
@@ -275,6 +303,16 @@ export function normalizeConfig(raw: Partial<CodingConfig> | undefined): CodingC
   const requirePlanner = volatileValue(raw?.requirePlanner)
   const language = volatileValue(raw?.language)
   const reasoning = volatileValue(raw?.reasoning)
+  const allowThirdPartyTools = volatileValue(raw?.allowThirdPartyTools)
+  const whitelist = volatileValue(raw?.thirdPartyWriteToolWhitelist)
+  const cleanWhitelist: string[] = []
+  if (Array.isArray(whitelist)) {
+    for (const item of whitelist) {
+      if (typeof item !== 'string') continue
+      const name = item.trim()
+      if (name !== '' && !cleanWhitelist.includes(name)) cleanWhitelist.push(name)
+    }
+  }
   // `auto` is accepted verbatim: the route is resolved at dispatch, where the
   // lead's current model is readable. Any other value must already be a route.
   const workerField = (value: unknown, field: string): string => {
@@ -294,6 +332,8 @@ export function normalizeConfig(raw: Partial<CodingConfig> | undefined): CodingC
     reasoning: (REASONING_MODES as readonly string[]).includes(reasoning as string)
       ? reasoning as ReasoningMode
       : 'auto',
+    allowThirdPartyTools: allowThirdPartyTools === true,
+    thirdPartyWriteToolWhitelist: cleanWhitelist,
     maxVerifyAttempts: retryBudget(maxVerifyAttempts, 5),
     maxSameFailure: retryBudget(maxSameFailure, 2),
     verificationTimeoutMs: retryBudget(verificationTimeoutMs, 360000),

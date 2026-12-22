@@ -1,0 +1,10 @@
+# 仅用于隔离负向探针：关闭原生根并启用 PTC 根。
+- id: tool-registry-native
+  disabled: true
+- id: tool-registry-ptc
+  disabled: false
+- insert:
+    - id: agent-preset-registry
+      name: "@deepseek-ai/dsh-agent-preset-registry"
+      config:
+        default: dsh-coding
